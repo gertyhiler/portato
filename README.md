@@ -11,11 +11,22 @@ The badges below describe **upstream Portato**, not this fork or its macOS clien
 [![Go Version](https://img.shields.io/github/go-mod/go-version/portuber/portato)](go.mod)
 [![Codefactor](https://www.codefactor.io/repository/github/portuber/portato/badge)](https://www.codefactor.io/repository/github/portuber/portato)
 
+If you keep a handful of `ssh -L` / `ssh -D` commands running in forgotten
+terminal tabs, re-run them after every dropped connection and never quite know
+which ones are still alive, Portato replaces that with one managed list.
+
 **Portato** is an SSH port-forwarding manager with a TUI. It lets you turn
 individual SSH tunnels on and off, restart them, and watch their status from a
 single screen — either running standalone, or attached to a background daemon.
 
 <p align="center"><img src="docs/landing/assets/hero.gif" alt="Portato TUI demo" width="720"></p>
+
+- **One screen for every tunnel**: toggle, restart and watch live status in the TUI
+- **Background daemon** with automatic reconnect and optional autostart
+- **Local (`-L`), remote (`-R`) and SOCKS5 (`-D`)** tunnels, with jump hosts
+- **`portato import`** pulls existing forwards from `~/.ssh/config`; tags group them
+- **`portato install`** wires launchd, systemd --user or a Windows service
+- **One static binary, native SSH**: no system `ssh`, macOS / Linux / Windows
 
 ## Fork development
 
@@ -72,7 +83,7 @@ The following channels install **upstream Go Portato**, without this fork’s na
 menu bar client. Build the client using the [macOS guide](macos/README.md).
 Upstream channels are built from the same release for macOS, Linux, and Windows.
 
-**Homebrew** (macOS / Linuxbrew):
+**Homebrew** (macOS only; on Linux use deb/rpm/tarball):
 
 ```sh
 brew install --cask portuber/tap/portato
@@ -131,6 +142,16 @@ go install github.com/portuber/portato/cmd/portato@latest
 ```
 
 The version baked into the binary comes from the git tag at build time.
+
+### VS Code extension
+
+Manage the daemon from your editor: the [portato VS Code extension](https://marketplace.visualstudio.com/items?itemName=portuber.portato-vscode)
+shows every tunnel in a tree view — create/edit in a form, toggle or
+restart, drag-and-drop reorder, tag grouping and filter, live logs with
+a level filter, a status-bar quick pick, SSH config import, doctor, and
+a Get Started walkthrough. Requires VS Code 1.90+, macOS or Linux, and
+the portato daemon 1.11.0+ (the extension checks the version and warns).
+Also available on [Open VSX](https://open-vsx.org/extension/portuber/portato-vscode).
 
 ## Shell completion
 

@@ -45,3 +45,6 @@ macos/.swiftpm/
 # Checkout-owned tooling and development state
 .tools/
 .runtime/
+
+# opencode local config (see .opencode/opencode.jsonc.example)
+.opencode/opencode.json

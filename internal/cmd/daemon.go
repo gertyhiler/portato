@@ -62,8 +62,10 @@ func runDaemon(ctx context.Context) error {
 		daemon.SetIpcTokenDisabled(true)
 	}
 	// The background update poll identifies itself as this binary's version
-	// (Phase 49); set before any goroutine could fire a check.
+	// (Phase 49); set before any goroutine could fire a check. The same
+	// version is what GET /healthz reports to IPC clients.
 	daemon.SetUpdateUserAgent("portato/" + version)
+	daemon.SetVersion(version)
 
 	path := cfgFile
 	if path == "" {
@@ -79,6 +81,10 @@ func runDaemon(ctx context.Context) error {
 		return fmt.Errorf("setup logger: %w", err)
 	}
 	defer closer.Close()
+
+	// Route slog default users (e.g. the ssh-config leniency warnings on
+	// reload, phase 60) into the daemon log instead of bare stderr.
+	slog.SetDefault(logger)
 
 	srv, err := daemon.New(cfg, path, logger, ring)
 	if err != nil {

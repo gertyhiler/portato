@@ -5,16 +5,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Portato — SSH port-forwarding manager with a TUI</title>
   <meta name="description" content="Portato is an SSH port-forwarding manager with a TUI. Toggle, restart and watch every tunnel from one screen — standalone or attached to a background daemon. Single binary, native SSH, macOS / Linux / Windows.">
+  <meta name="google-site-verification" content="LAD85za8dtyQG2AzCWsaqlvB62j_hyIZ50yFuNHZ2Xk">
   <link rel="canonical" href="https://portuber.github.io/portato/">
   <meta property="og:title" content="Portato">
   <meta property="og:description" content="SSH port-forwarding manager with a TUI. Single binary, native SSH, macOS / Linux / Windows.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://portuber.github.io/portato/">
+  <meta property="og:site_name" content="Portato">
   <meta name="twitter:card" content="summary_large_image">
-  <meta property="og:image" content="https://portuber.github.io/portato/assets/help.png">
-  <meta name="twitter:image" content="https://portuber.github.io/portato/assets/help.png">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A5%94%3C/text%3E%3C/svg%3E">
+  <meta property="og:image" content="https://portuber.github.io/portato/assets/social-preview.png">
+  <meta name="twitter:image" content="https://portuber.github.io/portato/assets/social-preview.png">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
   <noscript><style>.tabs, .tab-panels { display: none; }</style></noscript>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Portato",
+    "operatingSystem": "macOS, Linux, Windows",
+    "applicationCategory": "DeveloperApplication",
+    "description": "SSH port-forwarding manager with a TUI.",
+    "url": "https://portuber.github.io/portato/",
+    "downloadUrl": "https://github.com/portuber/portato/releases/latest",
+    "license": "https://github.com/portuber/portato/blob/main/LICENSE"
+  }
+  </script>
   <style>
     :root {
       --bg: #ffffff;
@@ -23,6 +38,8 @@
       --fg-muted: #5a6072;
       --border: #e3e6ec;
       --accent: #5f5faf;
+      --on-accent: #ffffff;
+      --logo: #955e30;
       --code-bg: #f3f4f8;
       --radius: 10px;
     }
@@ -34,6 +51,8 @@
         --fg-muted: #99a0b3;
         --border: #232832;
         --accent: #8a8fe0;
+        --on-accent: #0e1014;
+        --logo: #c08a52;
         --code-bg: #1a1d24;
       }
     }
@@ -53,23 +72,30 @@
     h1, h2, h3 { line-height: 1.2; }
     h2 { font-size: 1.5rem; margin: 0 0 1.2rem; }
     section { padding: 56px 0; border-top: 1px solid var(--border); }
-    .hero { border-top: none; padding-top: 84px; padding-bottom: 56px; text-align: center; }
+    .hero { border-top: none; padding-top: 52px; padding-bottom: 56px; text-align: center; }
+    .hero-hint { margin: 14px 0 0; font-size: .95rem; color: var(--fg-muted); }
+    .demo-section { padding-top: 24px; }
     .wordmark { font-size: clamp(2.6rem, 7vw, 4rem); margin: 0 0 .35rem; letter-spacing: -.02em; font-weight: 800; }
-    .wordmark .potato { font-size: .9em; vertical-align: -.04em; }
+    .potato-svg { height: .9em; width: .9em; vertical-align: -.04em; fill: var(--logo); }
     .tagline { font-size: 1.3rem; margin: 0 0 .7rem; font-weight: 600; }
     .lede { color: var(--fg-muted); max-width: 680px; margin: 0 auto 1.5rem; font-size: 1.05rem; }
+    .lede.left { text-align: left; margin: 0 0 1rem; }
     .badges { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-bottom: 1.7rem; }
     .badges img { height: 22px; }
     .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .cta.left { justify-content: flex-start; }
+    .assets { margin: 8px 0 0; color: var(--fg-muted); font-size: .95rem; }
     .btn { display: inline-block; padding: 10px 22px; border-radius: var(--radius); border: 1px solid var(--border); font-weight: 600; color: var(--fg); }
     .btn:hover { text-decoration: none; border-color: var(--accent); }
-    .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-    .btn-primary:hover { color: #fff; opacity: .92; }
-    .demo { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    .btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+    .btn-primary:hover { color: var(--on-accent); opacity: .92; }
+    .demo-img { display: block; margin: 0 auto; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
     .card { background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--radius); padding: 20px; }
     .card h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
     .card p { margin: 0; color: var(--fg-muted); font-size: .95rem; }
+    .gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-top: 16px; }
+    .gallery img { width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius); }
     .table-wrap { overflow-x: auto; }
     .why-table { width: 100%; border-collapse: collapse; font-size: .95rem; min-width: 480px; }
     .why-table th, .why-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -100,27 +126,82 @@
 <body>
   <header class="hero">
     <div class="container">
-      <h1 class="wordmark"><span class="potato">🥔</span> Portato</h1>
+      <h1 class="wordmark"><svg class="potato-svg" viewBox="162 154 688 688" aria-hidden="true" focusable="false"><g transform="translate(0.000000,1024.000000) scale(0.100000,-0.100000)"><path d="M4813 8682 c-38 -30 -123 -152 -167 -241 -52 -104 -90 -218 -106
+-326 -24 -154 -20 -150 -68 -61 -59 108 -138 211 -235 303 -85 79 -131 112
+-144 100 -3 -4 -9 -56 -11 -116 -7 -164 27 -332 102 -512 6 -13 -14 -28 -91
+-69 -235 -126 -392 -241 -550 -402 -279 -288 -498 -691 -602 -1108 -17 -69
+-49 -222 -71 -340 -22 -118 -56 -273 -75 -345 -159 -583 -178 -699 -179 -1050
+-1 -193 3 -276 17 -365 103 -667 406 -1155 902 -1455 86 -52 273 -145 292
+-145 23 0 22 -17 -3 -88 -27 -80 -49 -220 -40 -257 4 -16 13 -25 26 -25 62 0
+232 100 348 205 57 52 66 57 87 47 18 -8 25 -22 31 -59 3 -26 17 -76 29 -110
+23 -63 81 -163 95 -163 24 0 109 134 130 205 6 22 13 45 15 51 2 7 26 7 81 -3
+42 -7 79 -15 81 -17 2 -2 13 -48 24 -102 24 -119 81 -267 133 -348 l37 -58 26
+23 c36 35 125 174 157 247 15 34 35 94 44 132 l17 70 37 0 c33 0 37 -3 49 -37
+19 -59 58 -133 98 -186 l36 -48 23 28 c39 47 82 141 95 206 18 88 37 88 128 2
+39 -37 99 -87 132 -112 66 -48 229 -133 257 -133 38 0 33 185 -9 320 -11 35
+-19 65 -17 67 1 2 52 17 112 33 277 77 486 170 689 305 443 295 691 785 721
+1425 14 296 -30 580 -161 1037 -99 342 -131 502 -170 843 -33 286 -57 430
+-100 603 -162 642 -528 1062 -1107 1268 -266 95 -452 123 -784 117 l-231 -4
+-6 165 c-3 92 -13 204 -22 250 -18 93 -61 238 -73 245 -4 2 -17 -3 -29 -12z
+m7 -323 c12 -92 11 -331 -1 -343 -7 -7 -151 -37 -156 -33 -2 2 20 52 47 112
+28 59 49 109 47 112 -5 4 -63 -59 -89 -96 -10 -14 -19 -23 -21 -20 -17 18 63
+251 119 346 33 57 38 50 54 -78z m-479 -287 c54 -81 61 -102 27 -80 -13 8 -41
+25 -63 38 -47 28 -43 21 44 -74 l53 -60 -48 -22 c-60 -26 -63 -24 -104 79 -36
+91 -60 193 -59 257 l0 45 50 -55 c28 -30 73 -88 100 -128z m1119 -162 c308
+-37 610 -145 839 -297 121 -81 291 -254 374 -379 197 -297 306 -647 362 -1164
+9 -80 23 -194 31 -253 9 -60 13 -111 10 -115 -4 -3 -64 -43 -134 -89 l-127
+-83 150 0 151 0 18 -76 c9 -42 46 -176 81 -298 112 -387 142 -553 152 -821 22
+-649 -221 -1193 -667 -1490 -226 -151 -501 -260 -833 -330 -572 -121 -982
+-112 -1568 35 -333 84 -439 118 -574 186 -422 210 -709 552 -874 1039 -84 249
+-117 492 -108 804 6 242 32 411 102 676 25 94 63 239 85 324 22 85 43 158 47
+161 5 4 70 19 146 35 75 15 137 31 137 36 0 4 -57 26 -127 50 -71 23 -130 43
+-131 45 -8 6 49 266 83 384 163 558 487 1011 910 1270 168 103 523 260 679
+300 64 16 252 43 371 53 95 8 337 6 415 -3z m-1424 -5407 c35 -9 64 -20 64
+-24 0 -15 -174 -149 -193 -149 -8 0 12 82 34 138 12 28 23 52 26 52 3 0 34 -8
+69 -17z m411 -117 c7 -7 -27 -106 -36 -106 -4 0 -13 19 -20 43 -7 23 -15 51
+-18 61 -5 17 -1 18 32 13 21 -3 40 -8 42 -11z m1427 -37 c21 -51 49 -170 42
+-176 -10 -10 -236 159 -236 176 0 6 108 32 166 39 7 1 19 -17 28 -39z m-926
+-34 c45 -4 84 -10 86 -14 12 -18 -87 -259 -113 -275 -18 -11 -90 210 -91 277
+0 22 4 27 18 23 9 -2 54 -8 100 -11z m438 -37 c-11 -69 -22 -79 -40 -36 -26
+61 -23 67 38 77 5 0 6 -18 2 -41z"/>
+<path d="M5805 7497 c-51 -38 43 -146 149 -171 42 -10 80 17 71 52 -9 39 -52
+81 -110 108 -57 27 -83 30 -110 11z"/>
+<path d="M4483 7250 c-107 -65 62 -174 198 -129 70 24 89 67 47 107 -34 31
+-72 42 -146 42 -49 0 -76 -5 -99 -20z"/>
+<path d="M6124 6619 c-43 -47 -4 -157 85 -244 91 -88 184 -129 241 -105 75 31
+56 138 -42 244 -99 109 -235 159 -284 105z"/>
+<path d="M3621 6485 c-69 -20 -112 -46 -156 -98 -37 -43 -46 -92 -23 -115 15
+-15 85 -15 129 0 83 28 176 107 193 164 16 51 -51 74 -143 49z"/>
+<path d="M5120 5663 c-28 -10 -50 -36 -50 -58 0 -11 13 -42 29 -67 69 -109
+262 -187 316 -128 38 42 -3 130 -90 190 -66 45 -168 76 -205 63z"/>
+<path d="M3240 4943 c-45 -57 -5 -191 87 -293 116 -129 252 -120 241 16 -6 68
+-40 134 -105 204 -90 97 -180 127 -223 73z"/>
+<path d="M4523 3975 c-50 -35 -15 -125 71 -184 153 -106 307 -89 260 29 -42
+105 -260 207 -331 155z"/>
+<path d="M6649 3963 c-68 -33 -188 -152 -218 -216 -30 -63 -33 -137 -6 -167
+17 -19 28 -21 70 -18 70 6 138 42 217 116 77 73 128 162 128 224 0 86 -84 114
+-191 61z"/>
+<path d="M3986 3254 c-64 -64 87 -210 209 -202 54 3 72 21 61 61 -10 42 -62
+94 -128 127 -67 33 -118 38 -142 14z"/>
+<path d="M6074 3091 c-64 -29 -70 -78 -13 -101 42 -18 154 -8 187 17 46 35 50
+51 19 79 -23 20 -39 24 -90 24 -39 0 -77 -7 -103 -19z"/></g></svg> Portato</h1>
       <p class="tagline">SSH port-forwarding manager with a TUI.</p>
-      <p class="lede">One binary that manages all your SSH forwards — native SSH (no system <code>ssh</code>), runs standalone or as a background daemon that keeps tunnels alive across logout. macOS, Linux, and Windows from the same release.</p>
+      <p class="lede">Toggle, restart and watch every SSH tunnel from one screen. A background daemon keeps them up through sleep, dropped links and logout.</p>
       <div class="badges">
-        <a href="https://github.com/portuber/portato/actions/workflows/ci.yml"><img src="https://github.com/portuber/portato/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-        <a href="https://github.com/portuber/portato/actions/workflows/security.yml"><img src="https://github.com/portuber/portato/actions/workflows/security.yml/badge.svg" alt="security"></a>
         <a href="https://github.com/portuber/portato/releases"><img src="https://img.shields.io/github/v/release/portuber/portato" alt="Release"></a>
         <a href="https://github.com/portuber/portato/blob/main/LICENSE"><img src="https://img.shields.io/github/license/portuber/portato" alt="License: MIT"></a>
-        <a href="https://github.com/portuber/portato/blob/main/go.mod"><img src="https://img.shields.io/github/go-mod/go-version/portuber/portato" alt="Go Version"></a>
-        <a href="https://www.codefactor.io/repository/github/portuber/portato"><img src="https://www.codefactor.io/repository/github/portuber/portato/badge" alt="Codefactor"></a>
       </div>
       <div class="cta">
         <a class="btn btn-primary" href="#install">Install</a>
-        <a class="btn" href="https://github.com/portuber/portato">Source</a>
+        <a class="btn" href="https://github.com/portuber/portato">GitHub</a>
       </div>
+      <p class="hero-hint">Prefer VS Code? <a href="#vscode">There's an extension</a>.</p>
     </div>
   </header>
 
-  <section class="demo" aria-label="Demo">
+  <section class="demo-section" aria-label="Demo">
     <div class="container">
-      <img class="demo" src="assets/hero.gif" alt="Portato TUI demo: toggle tunnels, live log, editor, help, and reorder a tunnel with Ctrl+K" style="max-width:100%;border:1px solid var(--border);border-radius:var(--radius)">
+      <img class="demo-img" src="assets/hero.gif" width="1200" height="650" alt="Portato TUI demo: toggle tunnels, live log, editor, help, and reorder a tunnel with Ctrl+K">
     </div>
   </section>
 
@@ -129,20 +210,28 @@
       <h2>What it does</h2>
       <div class="grid">
         <div class="card">
-          <h3>One screen for every tunnel</h3>
-          <p>Toggle, restart and watch all your SSH forwards from a single TUI — running standalone, or attached to a background daemon that keeps them alive.</p>
+          <h3>Auto-reconnect</h3>
+          <p>Built-in backoff brings every tunnel back after sleep or a dropped link. No autossh, no per-tunnel processes.</p>
         </div>
         <div class="card">
           <h3>Local, Remote, Dynamic SOCKS5</h3>
           <p><code>-L</code>, <code>-R</code> and <code>-D</code> tunnels. A dynamic forward runs a SOCKS5 proxy so you can reach any internal address through the bastion without a forward per port.</p>
         </div>
         <div class="card">
+          <h3>Jump hosts (ProxyJump <code>-J</code>)</h3>
+          <p>Reach targets through bastions: <code>jump:</code> takes a single <code>user@host[:port]</code> hop or a comma-separated chain (<code>user@edge,user@bastion</code>), like OpenSSH <code>-J</code>.</p>
+        </div>
+        <div class="card">
           <h3>Migrate from <code>~/.ssh/config</code></h3>
           <p>Forwards already live in your ssh config? <code>portato import</code> copies every <code>LocalForward</code> / <code>RemoteForward</code> / <code>DynamicForward</code> into Portato as disabled tunnels — one command, your ssh config is read, never written.</p>
         </div>
         <div class="card">
+          <h3>Tags for grouping</h3>
+          <p>Group tunnels with <code>tags: [prod, db]</code> and drive them in bulk: <code>enable/disable/restart --tag prod</code>, the <code>#tag</code> filter in the TUI, or enable/disable right over a filtered view.</p>
+        </div>
+        <div class="card">
           <h3>Background daemon + seamless hand-off</h3>
-          <p>Start standalone, then hand off to the daemon without dropping a connection — already-bound local listeners are passed over SCM_RIGHTS, so the port never goes down.</p>
+          <p>Start standalone, then hand off to the daemon without dropping a connection — already-bound local listeners are passed over SCM_RIGHTS, so the port never goes down (macOS/Linux; on Windows the port is briefly rebound).</p>
         </div>
         <div class="card">
           <h3>Cross-platform</h3>
@@ -157,13 +246,18 @@
           <p>Auto-detected from <code>NO_COLOR</code> / <code>COLORFGBG</code>; force one with <code>PORTATO_THEME</code>. The light theme paints a real light surface across the whole TUI.</p>
         </div>
       </div>
+      <div class="gallery">
+        <img src="assets/editor.png" width="1200" height="650" loading="lazy" alt="Portato TUI: tunnel editor form">
+        <img src="assets/log.png" width="1200" height="650" loading="lazy" alt="Portato TUI: per-tunnel live log">
+        <img src="assets/help.png" width="1200" height="650" loading="lazy" alt="Portato TUI: built-in help screen">
+      </div>
     </div>
   </section>
 
   <section class="why" id="why">
     <div class="container">
       <h2>Why Portato</h2>
-      <p class="lede" style="text-align:left;margin:0 0 1rem;">Plain <code>ssh -L</code> is fine for one tunnel in one terminal. Portato is for everything past that.</p>
+      <p class="lede left">Plain <code>ssh -L</code> is fine for one tunnel in one terminal. Portato is for everything past that.</p>
       <div class="table-wrap">
         <table class="why-table">
           <thead>
@@ -176,7 +270,7 @@
             <tr><td>Forwards already in <code>~/.ssh/config</code></td><td>re-type them by hand</td><td><code>portato import</code> — one command, disabled by default</td></tr>
             <tr><td>Survive logout</td><td>hand-rolled systemd / launchd unit</td><td><code>portato install</code> — launchd / systemd / Windows service</td></tr>
             <tr><td>Toggle without re-running</td><td>—</td><td><code>space</code> in the TUI</td></tr>
-            <tr><td>Don't drop the port on hand-off</td><td>—</td><td>FD-passing — standalone→daemon, port stays up</td></tr>
+            <tr><td>Don't drop the port on hand-off</td><td>—</td><td>FD-passing (macOS/Linux) — standalone→daemon, port stays up</td></tr>
           </tbody>
         </table>
       </div>
@@ -198,14 +292,14 @@
       <div class="tab-panels">
         <div class="tab-panel active" id="panel-brew" role="tabpanel" aria-labelledby="tab-brew" data-tab="brew">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
-            <pre><code># macOS / Linuxbrew
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
+            <pre><code># macOS (Homebrew cask; on Linux use deb/rpm/tarball)
 brew install --cask portuber/tap/portato</code></pre>
           </div>
         </div>
         <div class="tab-panel" id="panel-scoop" role="tabpanel" aria-labelledby="tab-scoop" data-tab="scoop">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
             <pre><code># Windows
 # If Scoop reports git is required: scoop install git
 scoop bucket add portuber https://github.com/portuber/scoop-bucket
@@ -214,32 +308,38 @@ scoop install portuber/portato</code></pre>
         </div>
         <div class="tab-panel" id="panel-deb" role="tabpanel" aria-labelledby="tab-deb" data-tab="deb">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
             <pre><code># Linux (deb / rpm) — from the latest GitHub Release
 sudo dpkg -i portato_&lt;version&gt;_linux_amd64.deb
-# or: sudo rpm -i portato_&lt;version&gt;_linux_amd64.rpm</code></pre>
+# or: sudo rpm -i portato_&lt;version&gt;_linux_amd64.rpm
+# arm64 machines: the same names with arm64</code></pre>
           </div>
+          <p class="assets">Packages for amd64 and arm64: <a href="https://github.com/portuber/portato/releases/latest">latest release</a>.</p>
         </div>
         <div class="tab-panel" id="panel-apk" role="tabpanel" aria-labelledby="tab-apk" data-tab="apk">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
             <pre><code># Alpine (apk) — unsigned, so allow-untrusted is required
-sudo apk add --allow-untrusted portato_&lt;version&gt;_linux_amd64.apk</code></pre>
+sudo apk add --allow-untrusted portato_&lt;version&gt;_linux_amd64.apk
+# arm64 machines: the same name with arm64</code></pre>
           </div>
+          <p class="assets">Packages for amd64 and arm64: <a href="https://github.com/portuber/portato/releases/latest">latest release</a>.</p>
         </div>
         <div class="tab-panel" id="panel-binary" role="tabpanel" aria-labelledby="tab-binary" data-tab="binary">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
             <pre><code># macOS / Linux — download the archive from the latest Release, then:
 tar -xzf portato_&lt;version&gt;_macOS_arm64.tar.gz
 install -m 0755 portato ~/.local/bin/portato
 # Windows: expand the .zip and put portato.exe on PATH
-portato version</code></pre>
+portato version
+# archive names: portato_&lt;version&gt;_{macOS|Windows|linux}_{x86_64|arm64} (.tar.gz / .zip)</code></pre>
           </div>
+          <p class="assets">Archives for every OS and both architectures: <a href="https://github.com/portuber/portato/releases/latest">latest release</a>.</p>
         </div>
         <div class="tab-panel" id="panel-go" role="tabpanel" aria-labelledby="tab-go" data-tab="go">
           <div class="code-block">
-            <button type="button" class="copy" aria-label="Copy install command">Copy</button>
+            <button type="button" class="copy" aria-live="polite" aria-label="Copy install command">Copy</button>
             <pre><code># needs Go 1.26+
 go install github.com/portuber/portato/cmd/portato@latest</code></pre>
           </div>
@@ -248,7 +348,7 @@ go install github.com/portuber/portato/cmd/portato@latest</code></pre>
       <noscript>
         <div class="noscript-install">
           <h3>All install methods</h3>
-          <p>Homebrew (macOS / Linuxbrew)</p>
+          <p>Homebrew (macOS)</p>
           <pre><code>brew install --cask portuber/tap/portato</code></pre>
           <p>Scoop (Windows)</p>
           <pre><code># If Scoop reports git is required: scoop install git
@@ -272,20 +372,35 @@ install -m 0755 portato ~/.local/bin/portato</code></pre>
   <section class="quickstart" id="quickstart">
     <div class="container">
       <h2>Quick start</h2>
+      <p class="note"><strong>Config location.</strong> macOS: <code>~/Library/Application Support/portato/config.yaml</code>; Linux: <code>~/.config/portato/config.yaml</code> (or <code>$XDG_CONFIG_HOME/portato/config.yaml</code>); Windows: <code>%AppData%\portato\config.yaml</code>.</p>
       <div class="code-block">
-        <button type="button" class="copy" aria-label="Copy quick start">Copy</button>
-        <pre><code># macOS / Linux: ~/.config/portato/config.yaml
-# Windows:        %AppData%\portato\config.yaml
-tubers:
+        <button type="button" class="copy" aria-live="polite" aria-label="Copy config example">Copy</button>
+        <pre><code class="language-yaml">tubers:
   - name: redis
     type: local          # -L: listen here, forward to the host
     local: 6379
-    remote: 6379
+    remote: 127.0.0.1:6379
     ssh: user@bastion.example.com
-
-portato          # TUI (smart launcher: attaches to a running daemon or starts standalone)
+    enabled: true        # tunnels are disabled by default</code></pre>
+      </div>
+      <div class="code-block" style="margin-top:16px;">
+        <button type="button" class="copy" aria-live="polite" aria-label="Copy commands">Copy</button>
+        <pre><code class="language-sh">portato          # TUI (smart launcher: attaches to a running daemon or starts standalone)
 portato daemon   # background daemon + IPC server
 portato list     # status on stdout</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="vscode" id="vscode">
+    <div class="container">
+      <h2>VS Code extension</h2>
+      <p class="lede left">Manage tunnels from a tree view: create and edit tunnels in a form, toggle or restart them, drag-and-drop to reorder, group and filter by tags, and watch live logs with a level filter. Plus a status-bar quick pick with an attention indicator, SSH config import, doctor, and a Get Started walkthrough.</p>
+      <!-- TODO: add a tree-view screenshot here once a suitable asset exists -->
+      <p class="note"><strong>Requirements.</strong> VS Code 1.90+, macOS or Linux, and the portato daemon 1.11.0+ (the extension checks the version and warns).</p>
+      <div class="cta left">
+        <a class="btn btn-primary" href="https://marketplace.visualstudio.com/items?itemName=portuber.portato-vscode">Install on VS Code Marketplace</a>
+        <a class="btn" href="https://open-vsx.org/extension/portuber/portato-vscode">Open VSX</a>
       </div>
     </div>
   </section>
@@ -306,6 +421,7 @@ portato list     # status on stdout</code></pre>
   <footer>
     <div class="container">
       <p>Not working? Run <code>portato doctor</code>, or see the <a href="https://github.com/portuber/portato#troubleshooting">Troubleshooting</a> section in the README.</p>
+      <p><a href="https://github.com/portuber/portato/actions/workflows/ci.yml">CI</a> | <a href="https://github.com/portuber/portato/actions/workflows/security.yml">Security scan</a> | <a href="https://www.codefactor.io/repository/github/portuber/portato">CodeFactor</a></p>
       <p>Distributed under the <a href="https://github.com/portuber/portato/blob/main/LICENSE">MIT License</a>. © 2026 Valerii Kipkaev.</p>
       <p><a href="https://github.com/portuber/portato">github.com/portuber/portato</a></p>
     </div>
@@ -357,6 +473,17 @@ portato list     # status on stdout</code></pre>
           }
         });
       });
+      // Pre-select the install tab by visitor OS (best effort; the Homebrew
+      // tab stays the default when detection fails).
+      var plat = "";
+      if (navigator.userAgentData && navigator.userAgentData.platform) plat = navigator.userAgentData.platform;
+      else if (navigator.platform) plat = navigator.platform;
+      plat = plat.toLowerCase();
+      var osTab = "brew";
+      if (plat.indexOf("win") !== -1) osTab = "scoop";
+      else if (plat.indexOf("linux") !== -1) osTab = "deb";
+      else if (plat.indexOf("mac") !== -1) osTab = "brew";
+      setTab(osTab, false);
     })();
   </script>
 </body>

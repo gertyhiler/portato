@@ -26,6 +26,14 @@ import (
 
 const connectTimeout = 5 * time.Second
 
+// agentQueryTimeout bounds the ssh-agent key listing. It is deliberately well
+// under connectTimeout: the listing runs inside the handshake, so an equal
+// bound would let a wedged agent consume the whole handshake budget and the
+// identity fallback would never get a chance to authenticate (caught by
+// TestTuberAuthWedgedAgentFallsBackToIdentity). A local agent normally
+// answers in microseconds.
+const agentQueryTimeout = 2 * time.Second
+
 // hostKeySink receives a rejected unknown host key so the caller (the Tuber,
 // and through Status the TUI) can offer to accept it. The arguments are the
 // hostname as dialed, the key fingerprint, and a ready-to-append known_hosts
@@ -209,34 +217,36 @@ func dialConn(ctx context.Context, cfg config.Tuber, def config.Defaults, log *s
 	return final, nil
 }
 
-// authMethods builds the public-key auth-method chain (ssh-agent then the
-// configured identity). It returns only key methods — never a password method
+// authMethods builds the public-key auth method: ssh-agent signers and the
+// configured identity's signer, concatenated in that order inside ONE
+// PublicKeysCallback. x/crypto/ssh skips further methods with the same RFC
+// name once one failed, so a separate identity method would never be tried
+// after a failed agent method (an empty agent, or keys the server rejects) —
+// issue #4. It returns only the key method — never a password method
 // (Phase 35 handles that separately in dialWithPasswordPrompt). The returned
 // closer must be invoked once the SSH handshake is done; it keeps the
 // ssh-agent connection open for the lifetime of the agent-backed signers (which
 // sign lazily during the handshake) and is a no-op when no agent is used.
 // provider/passSink enable passphrase-protected identity loading (Phase 19); all
-// may be nil. An empty method slice (no agent, no loadable identity) is returned
+// may be nil. A nil method slice (no agent, no loadable identity) is returned
 // without error: the caller decides whether that is fatal (key-only dial) or a
 // cue to fall back to password auth.
 func authMethods(ctx context.Context, cfg config.Tuber, def config.Defaults, log *slog.Logger, provider PassphraseProvider, passSink passphraseSink) ([]ssh.AuthMethod, func() error) {
 	var (
-		signers []ssh.Signer
+		sources []func() ([]ssh.Signer, error)
 		closers []io.Closer
 	)
 	if conn, ok := dialAgent(ctx, log); ok {
-		available, err := boundedAgentSigners(ctx, conn)
-		if err != nil {
-			log.Warn("failed to list agent keys", "err", err)
-		} else {
-			signers = append(signers, available...)
-		}
+		ag := agent.NewClient(conn)
+		sources = append(sources, func() ([]ssh.Signer, error) {
+			return boundedAgentSigners(ctx, conn, ag)
+		})
 		closers = append(closers, conn)
 	}
 	if idPath := cfg.ResolvedIdentity(def); idPath != "" {
 		signer, err := loadIdentityWithPassphrase(ctx, idPath, provider, passSink)
 		if err == nil {
-			signers = append(signers, signer)
+			sources = append(sources, func() ([]ssh.Signer, error) { return []ssh.Signer{signer}, nil })
 		} else {
 			log.Warn("failed to load identity key", "path", idPath, "err", err)
 		}
@@ -247,31 +257,47 @@ func authMethods(ctx context.Context, cfg config.Tuber, def config.Defaults, log
 		}
 		return nil
 	}
-	if len(signers) == 0 {
+	if len(sources) == 0 {
 		return nil, closeAgent
 	}
-	return []ssh.AuthMethod{ssh.PublicKeys(signers...)}, closeAgent
+	methods := []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+		var out []ssh.Signer
+		for _, src := range sources {
+			ss, err := src()
+			if err != nil {
+				// A broken source (e.g. a dead agent) must not take the
+				// usable ones down with it.
+				log.Warn("ssh signer source failed; trying the remaining ones", "err", err)
+				continue
+			}
+			out = append(out, ss...)
+		}
+		return out, nil
+	})}
+	return methods, closeAgent
 }
 
-func boundedAgentSigners(ctx context.Context, conn net.Conn) ([]ssh.Signer, error) {
-	deadline := time.Now().Add(connectTimeout)
-	if contextDeadline, ok := ctx.Deadline(); ok && contextDeadline.Before(deadline) {
-		deadline = contextDeadline
+// boundedAgentSigners lists the agent's keys with a deadline. Without it a
+// wedged agent socket (accepts the connection, never answers) would block the
+// auth callback inside the handshake until the surrounding dial times out and
+// the whole attempt fails; bounded, the source fails fast and the identity
+// source is still offered within the remaining handshake budget. ctx
+// cancellation aborts an in-flight listing immediately. The deadline is
+// cleared afterwards: agent-backed signers sign lazily over the same conn
+// during the handshake.
+func boundedAgentSigners(ctx context.Context, conn net.Conn, ag agent.ExtendedAgent) ([]ssh.Signer, error) {
+	deadline := time.Now().Add(agentQueryTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
 	}
+	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Now().Add(-time.Second)) })
+	defer stop()
 	if err := conn.SetDeadline(deadline); err != nil {
 		return nil, err
 	}
-	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stopCancellation()
-	signers, err := agent.NewClient(conn).Signers()
-	resetError := conn.SetDeadline(time.Time{})
-	if err != nil {
-		return nil, err
-	}
-	if resetError != nil {
-		return nil, resetError
-	}
-	return signers, nil
+	signers, err := ag.Signers()
+	conn.SetDeadline(time.Time{})
+	return signers, err
 }
 
 func hostKeyCallback(def config.Defaults, log *slog.Logger, sink hostKeySink) (ssh.HostKeyCallback, error) {
@@ -279,9 +305,9 @@ func hostKeyCallback(def config.Defaults, log *slog.Logger, sink hostKeySink) (s
 	if err := ensureKnownHostsFile(hosts); err != nil {
 		return nil, err
 	}
-	base, err := knownhosts.New(hosts)
+	base, err := loadKnownHosts(hosts, log)
 	if err != nil {
-		return nil, fmt.Errorf("load known_hosts %s: %w", hosts, err)
+		return nil, err
 	}
 	return wrapHostKey(hosts, base, def.AcceptNewHosts, log, sink), nil
 }

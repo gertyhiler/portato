@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,19 +57,34 @@ func freePort(t *testing.T) int {
 	return port
 }
 
-// startTestAgent serves an in-process ssh-agent on a unix socket with the
-// given private key loaded, so the agent-auth path can be exercised without
-// touching the host's SSH_AUTH_SOCK.
-func startTestAgent(t *testing.T, priv any) (sock string, cleanup func()) {
+// mustMkdirTemp is t.TempDir with a short directory name: unix-domain socket
+// paths are capped (104 bytes on macOS) and t.TempDir's test-name-derived
+// paths can exceed that for long test names.
+func mustMkdirTemp(t *testing.T, pattern string) string {
 	t.Helper()
-	sock = filepath.Join(t.TempDir(), "agent.sock")
+	dir, err := os.MkdirTemp("", pattern)
+	if err != nil {
+		t.Fatalf("mktemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// startTestAgent serves an in-process ssh-agent on a unix socket with the
+// given private keys loaded (none for an empty agent), so the agent-auth path
+// can be exercised without touching the host's SSH_AUTH_SOCK.
+func startTestAgent(t *testing.T, privs ...any) (sock string, cleanup func()) {
+	t.Helper()
+	sock = filepath.Join(mustMkdirTemp(t, "pta"), "agent.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("agent listen: %v", err)
 	}
 	keyring := agent.NewKeyring()
-	if err := keyring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
-		t.Fatalf("agent add key: %v", err)
+	for _, priv := range privs {
+		if err := keyring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+			t.Fatalf("agent add key: %v", err)
+		}
 	}
 	go func() {
 		for {
@@ -78,6 +95,30 @@ func startTestAgent(t *testing.T, priv any) (sock string, cleanup func()) {
 			go func(c net.Conn) {
 				defer c.Close()
 				_ = agent.ServeAgent(keyring, c)
+			}(c)
+		}
+	}()
+	return sock, func() { _ = ln.Close() }
+}
+
+// startSilentAgent listens on a unix socket but never answers a key listing —
+// an agent that accepted the connection and wedged.
+func startSilentAgent(t *testing.T) (sock string, cleanup func()) {
+	t.Helper()
+	sock = filepath.Join(mustMkdirTemp(t, "pta"), "agent.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("agent listen: %v", err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.Copy(io.Discard, c)
 			}(c)
 		}
 	}()
@@ -424,6 +465,187 @@ func TestTuberAuthViaAgent(t *testing.T) {
 	}
 }
 
+// TestTuberAuthEmptyAgentFallsBackToIdentity is the issue #4 regression test:
+// an ssh-agent that holds NO identities must not block the identity-key
+// fallback. x/crypto/ssh skips further methods with the same RFC name once one
+// failed, so the pre-fix two-method chain (agent, then identity) never offered
+// the identity after the empty agent's publickey attempt failed.
+func TestTuberAuthEmptyAgentFallsBackToIdentity(t *testing.T) {
+	echoAddr, stopEcho := startEcho(t)
+	defer stopEcho()
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen client key: %v", err)
+	}
+	authorizedKey, _ := ssh.NewPublicKey(pub)
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatalf("marshal client priv: %v", err)
+	}
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(idPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatalf("write identity: %v", err)
+	}
+
+	sock, stopAgent := startTestAgent(t) // empty: zero identities
+	defer stopAgent()
+	t.Setenv("SSH_AUTH_SOCK", sock)
+
+	srv := sshtest.NewSSHD(t, authorizedKey)
+	srv.Start()
+	defer srv.Stop()
+
+	knownHosts := filepath.Join(dir, "known_hosts")
+	cfg := config.Tuber{
+		Name:     "empty-agent",
+		Type:     "local",
+		Local:    strconv.Itoa(freePort(t)),
+		Remote:   echoAddr,
+		SSH:      "u@" + srv.Addr(),
+		User:     "u",
+		Host:     "127.0.0.1",
+		Port:     srv.Port,
+		Identity: idPath,
+	}
+	def := config.Defaults{KnownHosts: knownHosts, AcceptNewHosts: true}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tun := NewTuber(ctx, cfg, def, slog.Default(), nil, nil)
+	if err := tun.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tun.Stop()
+
+	if !waitForState(tun, Connected, 5*time.Second) {
+		s := tun.Status()
+		t.Fatalf("empty agent + identity did not reach Connected: state=%s err=%q", s.State, s.Error)
+	}
+}
+
+// TestTuberAuthWrongAgentKeyFallsBackToIdentity widens the issue #4 case: an
+// agent holding a key the server does NOT authorize must also fall back to the
+// configured identity (same pre-fix mechanism as the empty agent).
+func TestTuberAuthWrongAgentKeyFallsBackToIdentity(t *testing.T) {
+	echoAddr, stopEcho := startEcho(t)
+	defer stopEcho()
+
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen wrong key: %v", err)
+	}
+	_, idPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen identity key: %v", err)
+	}
+	idPub, _ := ssh.NewPublicKey(idPriv.Public())
+	block, err := ssh.MarshalPrivateKey(idPriv, "")
+	if err != nil {
+		t.Fatalf("marshal identity priv: %v", err)
+	}
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(idPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatalf("write identity: %v", err)
+	}
+
+	sock, stopAgent := startTestAgent(t, wrongPriv) // a key the server rejects
+	defer stopAgent()
+	t.Setenv("SSH_AUTH_SOCK", sock)
+
+	srv := sshtest.NewSSHD(t, idPub) // authorizes the identity key only
+	srv.Start()
+	defer srv.Stop()
+
+	knownHosts := filepath.Join(dir, "known_hosts")
+	cfg := config.Tuber{
+		Name:     "wrong-agent-key",
+		Type:     "local",
+		Local:    strconv.Itoa(freePort(t)),
+		Remote:   echoAddr,
+		SSH:      "u@" + srv.Addr(),
+		User:     "u",
+		Host:     "127.0.0.1",
+		Port:     srv.Port,
+		Identity: idPath,
+	}
+	def := config.Defaults{KnownHosts: knownHosts, AcceptNewHosts: true}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tun := NewTuber(ctx, cfg, def, slog.Default(), nil, nil)
+	if err := tun.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tun.Stop()
+
+	if !waitForState(tun, Connected, 5*time.Second) {
+		s := tun.Status()
+		t.Fatalf("rejected agent key + identity did not reach Connected: state=%s err=%q", s.State, s.Error)
+	}
+}
+
+// TestTuberAuthWedgedAgentFallsBackToIdentity pins the bounded agent key
+// listing: an agent socket that accepts but never answers must fail the
+// source fast (warn + continue) instead of killing the dial, so the identity
+// file still authenticates.
+func TestTuberAuthWedgedAgentFallsBackToIdentity(t *testing.T) {
+	echoAddr, stopEcho := startEcho(t)
+	defer stopEcho()
+
+	_, idPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen identity key: %v", err)
+	}
+	idPub, _ := ssh.NewPublicKey(idPriv.Public())
+	block, err := ssh.MarshalPrivateKey(idPriv, "")
+	if err != nil {
+		t.Fatalf("marshal identity priv: %v", err)
+	}
+	dir := t.TempDir()
+	idPath := filepath.Join(dir, "id_ed25519")
+	if err := os.WriteFile(idPath, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatalf("write identity: %v", err)
+	}
+
+	sock, stopAgent := startSilentAgent(t)
+	defer stopAgent()
+	t.Setenv("SSH_AUTH_SOCK", sock)
+
+	srv := sshtest.NewSSHD(t, idPub)
+	srv.Start()
+	defer srv.Stop()
+
+	knownHosts := filepath.Join(dir, "known_hosts")
+	cfg := config.Tuber{
+		Name:     "wedged-agent",
+		Type:     "local",
+		Local:    strconv.Itoa(freePort(t)),
+		Remote:   echoAddr,
+		SSH:      "u@" + srv.Addr(),
+		User:     "u",
+		Host:     "127.0.0.1",
+		Port:     srv.Port,
+		Identity: idPath,
+	}
+	def := config.Defaults{KnownHosts: knownHosts, AcceptNewHosts: true}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tun := NewTuber(ctx, cfg, def, slog.Default(), nil, nil)
+	if err := tun.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tun.Stop()
+
+	if !waitForState(tun, Connected, 10*time.Second) {
+		s := tun.Status()
+		t.Fatalf("wedged agent + identity did not reach Connected: state=%s err=%q", s.State, s.Error)
+	}
+}
+
 // TestTuberRemoteTrafficAndReconnect exercises a type=remote (-R) tuber end
 // to end: the port is listened on the server side (via ssh.Client.Listen), and
 // traffic is forwarded back to a local echo server. It also confirms the
@@ -699,4 +921,192 @@ func TestTuberDynamicTrafficAndReconnect(t *testing.T) {
 		c.Close()
 		t.Error("local port still open after Stop")
 	}
+}
+
+// syncedBuffer is a mutex-guarded bytes.Buffer: the tuber under test keeps
+// logging from its dial goroutine (the reconnect loop) while the test reads,
+// which a plain Buffer turns into a data race under -race.
+type syncedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// genKeyPair writes an ed25519 private key to dir/name and returns its path
+// and public key.
+func genKeyPair(t *testing.T, dir, name string) (string, ssh.PublicKey) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen key: %v", err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatalf("marshal priv: %v", err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	pub, _ := ssh.NewPublicKey(priv.Public())
+	return p, pub
+}
+
+// TestTuberAuthFailureStateAndLogVisible pins issue #4's visibility claim on
+// the fixed build: when no key authenticates and password auth is off, the
+// tuber must sit in the Error state with the auth failure as its message (not
+// "connecting"), and the failure must be visible in the log at info level —
+// `portato logs --tuber <name>` answers "what happened" without a TUI.
+func TestTuberAuthFailureStateAndLogVisible(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	echoAddr, stopEcho := startEcho(t)
+	defer stopEcho()
+
+	dir := mustMkdirTemp(t, "authfail-*")
+	_, idPub := genKeyPair(t, dir, "authorized")
+	offeredPath, _ := genKeyPair(t, dir, "offered") // the tuber offers this one
+
+	srv := sshtest.NewSSHD(t, idPub) // authorizes the other key only
+	srv.Start()
+	defer srv.Stop()
+
+	var buf syncedBuffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	off := false
+	cfg := config.Tuber{
+		Name:         "auth-fail",
+		Type:         "local",
+		Local:        strconv.Itoa(freePort(t)),
+		Remote:       echoAddr,
+		SSH:          "u@" + srv.Addr(),
+		User:         "u",
+		Host:         "127.0.0.1",
+		Port:         srv.Port,
+		Identity:     offeredPath,
+		PasswordAuth: &off,
+	}
+	def := config.Defaults{KnownHosts: filepath.Join(dir, "known_hosts"), AcceptNewHosts: true}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tun := NewTuber(ctx, cfg, def, logger, nil, nil)
+	if err := tun.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tun.Stop()
+
+	if !waitForState(tun, Error, 5*time.Second) {
+		s := tun.Status()
+		t.Fatalf("rejected key must land in Error, not stay connecting: state=%s err=%q", s.State, s.Error)
+	}
+	if msg := tun.Status().Error; !strings.Contains(msg, "authenticate") {
+		t.Errorf("Status().Error = %q, want the auth failure surfaced", msg)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "level=ERROR") || !strings.Contains(logged, "authenticate") {
+		t.Errorf("log at info level must carry the auth failure; got:\n%s", logged)
+	}
+	if !strings.Contains(logged, "tuber=auth-fail") {
+		t.Errorf("log must be attributable to the tuber (--tuber filter); got:\n%s", logged)
+	}
+}
+
+// blockingPasswordProvider reports every Wait call on its channel and blocks
+// until the context dies — modelling a daemon with nobody attached to answer.
+type blockingPasswordProvider struct {
+	waited chan string
+}
+
+func (p *blockingPasswordProvider) Get(string) (string, bool) { return "", false }
+func (p *blockingPasswordProvider) Wait(ctx context.Context, account string) (string, bool) {
+	select {
+	case p.waited <- account:
+	case <-ctx.Done():
+		return "", false
+	}
+	<-ctx.Done() // stay blocked until the tuber is stopped, like a real wait
+	return "", false
+}
+func (p *blockingPasswordProvider) Delete(string) error { return nil }
+
+// TestTuberPasswordWaitIsVisibleInLog covers the headless half of issue #4's
+// visibility claim: when the keys are rejected and the dial blocks waiting
+// for an interactive password nobody will type, the tuber must not sit on
+// "connecting" silently — the log carries a warn naming the account, and
+// Status().PendingPassword exposes the prompt for the UI.
+func TestTuberPasswordWaitIsVisibleInLog(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	echoAddr, stopEcho := startEcho(t)
+	defer stopEcho()
+
+	dir := mustMkdirTemp(t, "pwwait-*")
+	_, idPub := genKeyPair(t, dir, "authorized")
+	offeredPath, _ := genKeyPair(t, dir, "offered")
+
+	srv := sshtest.NewSSHD(t, idPub)
+	srv.Start()
+	defer srv.Stop()
+
+	var buf syncedBuffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	cfg := config.Tuber{
+		Name:     "pw-wait",
+		Type:     "local",
+		Local:    strconv.Itoa(freePort(t)),
+		Remote:   echoAddr,
+		SSH:      "u@" + srv.Addr(),
+		User:     "u",
+		Host:     "127.0.0.1",
+		Port:     srv.Port,
+		Identity: offeredPath,
+	}
+	def := config.Defaults{KnownHosts: filepath.Join(dir, "known_hosts"), AcceptNewHosts: true}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pw := &blockingPasswordProvider{waited: make(chan string, 1)}
+	tun := NewTuber(ctx, cfg, def, logger, nil, pw)
+	if err := tun.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer tun.Stop()
+
+	select {
+	case account := <-pw.waited:
+		want := cfg.PasswordAccountKey()
+		if account != want {
+			t.Errorf("Wait account = %q, want %q", account, want)
+		}
+		if got := tun.Status().PendingPassword; got != want {
+			t.Errorf("Status().PendingPassword = %q, want %q", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("dial never reached the password wait")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), "ssh password required") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, "ssh password required") || !strings.Contains(logged, "tuber=pw-wait") {
+		t.Errorf("the password wait must warn in the log (headless visibility); got:\n%s", logged)
+	}
+	cancel() // release the Wait
 }

@@ -269,12 +269,10 @@ func addRunE(cmd *cobra.Command, args []string) error {
 	}
 	// Fail fast on the prospective config before any write path.
 	if _, err := cfg.WithTuberAdded(t); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
 	}
 	if d := newDaemonCRUD(); d != nil {
 		if err := d.AddTuber(t); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return err
 		}
 	} else if err := config.AddTuberNode(path, t); err != nil {
@@ -309,12 +307,10 @@ func setRunE(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if _, err := cfg.WithTuberReplaced(name, t); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
 	}
 	if d := newDaemonCRUD(); d != nil {
 		if err := d.UpdateTuber(name, t); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return err
 		}
 	} else if err := config.ReplaceTuberNode(path, name, t); err != nil {
@@ -346,12 +342,10 @@ func rmRunE(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if _, err := cfg.WithTuberRemoved(name); err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), err)
 		return err
 	}
 	if d := newDaemonCRUD(); d != nil {
 		if err := d.DeleteTuber(name); err != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), err)
 			return err
 		}
 	} else if err := config.DeleteTuberNode(path, name); err != nil {
