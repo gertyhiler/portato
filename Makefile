@@ -89,6 +89,7 @@ _test-menubar-smoke:
 	@test "$$(uname -s)" = Darwin || { echo 'macOS required'; exit 1; }
 	bun macos/scripts/smoke.js
 	bun macos/scripts/startup-smoke.js
+	bun macos/scripts/restart-smoke.js
 	bun macos/scripts/compatibility-smoke.js
 
 .PHONY: build run test fmt vet lint cover build-all cross snapshot install-service stop reload e2e-handoff e2e-proxyjump e2e-sshconfig e2e-import e2e-docker third-party-licenses optimize-assets release release-patch release-minor release-major

@@ -77,6 +77,7 @@ try {
   const menu = JSON.parse(await command([app, '--menu-json'], env));
   assert.ok(menu.some(row => row.action === 'openTUI'));
   assert.ok(menu.some(row => row.action === 'quit'));
+  assert.ok(menu.some(row => row.title === 'Restart Daemon' && row.action === 'restartDaemon' && row.enabled));
   if (values.ssh) {
     const children = menu.find(row => row.title.includes('corp-probe')).children;
     for (const title of ['Connect', 'Disconnect', 'Restart']) {

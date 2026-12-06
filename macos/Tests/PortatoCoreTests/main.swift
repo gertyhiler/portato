@@ -44,6 +44,7 @@ if CommandLine.arguments.contains("--real-daemon") {
 }
 
 let checks: [(String, (DaemonClientTests) throws -> Void)] = [
+    ("restart requires matching daemon marker", { try $0.testRestartRequiresMatchingMarker() }),
     ("configuration round trip", { try $0.testConfigurationRoundTrip() }),
     ("authenticated actions and token rotation", { try $0.testAuthenticatedActionsAndTokenRotation() }),
     ("chunked events and heartbeats", { try $0.testChunkedEventsAcrossFramesIgnoreHeartbeats() }),

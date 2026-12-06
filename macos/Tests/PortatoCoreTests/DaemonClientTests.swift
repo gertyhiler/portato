@@ -28,6 +28,26 @@ final class DaemonClientTests {
         if let directory { try FileManager.default.removeItem(at: directory) }
     }
 
+    func testRestartRequiresMatchingMarker() throws {
+        let config = directory.appendingPathComponent("config")
+        let marker = config.appendingPathComponent("portato/daemon.socket")
+        try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let environment = ["XDG_CONFIG_HOME": config.path]
+        func writeMarker(socket: String, pid: Int) throws {
+            try JSONSerialization.data(withJSONObject: ["socket": socket, "pid": pid]).write(to: marker)
+        }
+        try writeMarker(socket: location.socket, pid: 1234)
+        checkEqual(try location.processID(environment: environment), 1234)
+        try writeMarker(socket: "/tmp/another-daemon.sock", pid: 1234)
+        checkThrows(try location.processID(environment: environment))
+        for pid in [0, -1, Int(Int32.max) + 1] {
+            try writeMarker(socket: location.socket, pid: pid)
+            checkThrows(try location.processID(environment: environment))
+        }
+        try FileManager.default.removeItem(at: marker)
+        checkThrows(try location.processID(environment: environment))
+    }
+
     func testConfigurationRoundTrip() throws {
         let client = DaemonClient(location: location)
         checkEqual(try client.info().protocolVersion, 1)

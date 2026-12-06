@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var daemonProcess: Process?
     private var attemptedStart = false
     private var starting = false
+    private var restarting = false
     private var allowsDaemonStart = false
     private var startupProblem: String?
     private let preferences = UserDefaults.standard
@@ -65,7 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let info = try next.info()
                     let configs = try next.configuration()
                     let statuses = try next.list()
-                    DispatchQueue.main.async { [weak self] in
+                    let accepted = DispatchQueue.main.sync { [weak self] in
+                        guard self?.restarting == false else { return false }
                         self?.daemonInfo = info
                         self?.configurations = configs
                         self?.startupProblem = nil
@@ -75,10 +77,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self?.tunnels = statuses
                         self?.problem = nil
                         self?.rebuildMenu()
+                        return true
+                    }
+                    guard accepted else {
+                        Thread.sleep(forTimeInterval: 0.1)
+                        continue
                     }
                     try next.events { [weak self] in self?.refresh(using: next) }
                 } catch {
                     DispatchQueue.main.async { [weak self] in
+                        guard self?.restarting == false else { return }
                         self?.client = nil
                         self?.hasSnapshot = true
                         self?.tunnels = []
@@ -101,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let statuses = try source.list()
                 let configs = try source.configuration()
                 DispatchQueue.main.async { [weak self] in
-                    guard self?.client?.location.socket == source.location.socket else { return }
+                    guard self?.restarting == false, self?.client?.location.socket == source.location.socket else { return }
                     self?.tunnels = statuses
                     self?.configurations = configs
                     self?.problem = nil
@@ -109,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } catch {
                 DispatchQueue.main.async { [weak self] in
+                    guard self?.restarting == false else { return }
                     self?.problem = error.localizedDescription
                     self?.rebuildMenu()
                 }
@@ -127,7 +136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         let connected = tunnels.filter { $0.state == "connected" }.count
         let summary: String
-        if client != nil { summary = "\(connected) of \(tunnels.count) tunnels connected" }
+        if restarting { summary = "Restarting Portato…" }
+        else if client != nil { summary = "\(connected) of \(tunnels.count) tunnels connected" }
         else if starting { summary = "Starting Portato…" }
         else if hasSnapshot && !allowsDaemonStart { summary = "Daemon needs attention" }
         else { summary = "Portato is offline" }
@@ -194,6 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             start.isEnabled = !starting && allowsDaemonStart
             menu.addItem(start)
         }
+        let restart = menuItem(restarting ? "Restarting Daemon…" : "Restart Daemon", action: #selector(restartDaemon))
+        restart.isEnabled = client != nil && !starting && !restarting && busy.isEmpty
+        menu.addItem(restart)
         let settings = menuItem("Settings")
         let settingsMenu = NSMenu()
         let autoStart = menuItem("Start daemon when Portato opens", action: #selector(toggleDaemonStartup))
@@ -262,22 +275,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func startDaemon() {
-        guard !starting, client == nil, allowsDaemonStart else { return }
+        guard !starting, !restarting, client == nil, allowsDaemonStart else { return }
         attemptedStart = true
         starting = true
         startupProblem = nil
         rebuildMenu()
+        launchDaemon(arguments: ["daemon"])
+    }
+
+    private func launchDaemon(arguments: [String]) {
         let binary = executable
         requestQueue.async { [weak self] in
             do {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: binary)
-                process.arguments = ["daemon"]
+                process.arguments = arguments
                 process.standardInput = FileHandle.nullDevice
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice
                 process.terminationHandler = { process in
                     DispatchQueue.main.async { [weak self] in
+                        guard self?.daemonProcess === process else { return }
                         if process.terminationStatus != 0 {
                             self?.startupProblem = "Daemon could not start. Check the configuration or open the TUI for details."
                         }
@@ -295,6 +313,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    @objc private func restartDaemon() {
+        guard let client, let daemonInfo, !starting, !restarting, busy.isEmpty else { return }
+        restarting = true
+        attemptedStart = true
+        startupProblem = nil
+        rebuildMenu()
+        let binary = executable
+        let arguments = ["--config", daemonInfo.configPath, "--socket", client.location.socket]
+        let ownedProcess = daemonProcess
+        requestQueue.async { [weak self] in
+            do {
+                let pid = try client.location.processID()
+                let service = try self?.daemonService(pid: pid)
+                if service == nil, ownedProcess?.processIdentifier != pid {
+                    let parent = Process()
+                    let output = Pipe()
+                    parent.executableURL = URL(fileURLWithPath: "/bin/ps")
+                    parent.arguments = ["-p", String(pid), "-o", "ppid="]
+                    parent.standardOutput = output
+                    parent.standardError = FileHandle.nullDevice
+                    try parent.run()
+                    let data = output.fileHandleForReading.readDataToEndOfFile()
+                    parent.waitUntilExit()
+                    guard parent.terminationStatus == 0,
+                          String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "1" else {
+                        throw IPCError.message("This daemon belongs to another running session. Restart it from that session.")
+                    }
+                }
+                let stop = Process()
+                stop.executableURL = URL(fileURLWithPath: binary)
+                stop.arguments = arguments + ["stop"]
+                stop.standardInput = FileHandle.nullDevice
+                stop.standardOutput = FileHandle.nullDevice
+                stop.standardError = FileHandle.nullDevice
+                try stop.run()
+                stop.waitUntilExit()
+                guard stop.terminationStatus == 0 else {
+                    throw IPCError.message("Could not stop the daemon. Open the TUI or check daemon logs before retrying.")
+                }
+                let deadline = Date().addingTimeInterval(12)
+                while kill(pid, 0) == 0 || errno == EPERM {
+                    guard Date() < deadline else {
+                        throw IPCError.message("The daemon is still shutting down. Wait before restarting it again.")
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                if let service {
+                    let kickstart = Process()
+                    kickstart.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                    kickstart.arguments = ["kickstart", service]
+                    kickstart.standardOutput = FileHandle.nullDevice
+                    kickstart.standardError = FileHandle.nullDevice
+                    try kickstart.run()
+                    kickstart.waitUntilExit()
+                    guard kickstart.terminationStatus == 0 else {
+                        throw IPCError.message("Could not restart the daemon's login service. Check Login Items or daemon logs.")
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.client = nil
+                    self.tunnels = []
+                    self.problem = nil
+                    self.starting = service == nil
+                    self.restarting = false
+                    self.rebuildMenu()
+                    if service == nil { self.launchDaemon(arguments: arguments + ["daemon"]) }
+                }
+            } catch {
+                DispatchQueue.main.async { [weak self] in
+                    self?.restarting = false
+                    self?.startupProblem = error.localizedDescription
+                    self?.rebuildMenu()
+                }
+            }
+        }
+    }
+
+    private func daemonService(pid: Int32) throws -> String? {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        process.arguments = ["list"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw IPCError.message("Could not determine daemon service ownership. Restart it manually.")
+        }
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+            let fields = line.split(whereSeparator: { $0.isWhitespace })
+            if fields.count == 3, Int32(fields[0]) == pid {
+                return "gui/\(getuid())/\(fields[2])"
+            }
+        }
+        return nil
     }
 
     @objc private func toggleDaemonStartup() {

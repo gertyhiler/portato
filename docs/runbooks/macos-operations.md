@@ -7,6 +7,13 @@ daemon and its tunnels running.
 
 Open Portato at Login uses macOS ServiceManagement. When macOS requires approval,
 choose Allow in Login Items. The menu reads the actual OS registration status.
+Restart Daemon gracefully stops the connected daemon using the bundled CLI and
+waits for it to exit. App-managed daemons start again with the same configuration
+and socket; launchd-managed daemons restart through their existing service. All tunnels briefly
+disconnect. The menu reconnects automatically; startup failures remain visible. Daemons
+owned by another foreground session must be restarted from that session; an
+orphaned daemon left by a previous menu instance can be replaced.
+
 Daemon Login Service separately opens launchd installation/removal in Terminal.
 Removing that service stops its daemon. After moving the application, reinstall
 the service so it references the new bundled executable path.

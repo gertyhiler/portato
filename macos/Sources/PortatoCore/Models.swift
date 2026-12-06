@@ -59,9 +59,7 @@ public struct DaemonLocation {
     public static func discover(environment: [String: String] = ProcessInfo.processInfo.environment,
                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> DaemonLocation {
         if let path = environment["PORTATO_SOCKET"], !path.isEmpty { return DaemonLocation(socket: path) }
-        let config = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
-            .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("Library/Application Support")
-        let markerURL = config.appendingPathComponent("portato/daemon.socket")
+        let markerURL = Self.markerURL(environment: environment, home: home)
         if let data = try? Data(contentsOf: markerURL),
            let marker = try? JSONDecoder().decode(Marker.self, from: data),
            !marker.socket.isEmpty, marker.pid > 0 {
@@ -76,6 +74,22 @@ public struct DaemonLocation {
         let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
             .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("Library/Application Support")
         return DaemonLocation(socket: state.appendingPathComponent("portato/portato-\(getuid()).sock").path)
+    }
+
+    public func processID(environment: [String: String] = ProcessInfo.processInfo.environment,
+                          home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> Int32 {
+        let data = try Data(contentsOf: Self.markerURL(environment: environment, home: home))
+        let marker = try JSONDecoder().decode(Marker.self, from: data)
+        guard marker.socket == socket, marker.pid > 0, let pid = Int32(exactly: marker.pid) else {
+            throw IPCError.message("Daemon discovery does not match the connected socket. Restart it manually.")
+        }
+        return pid
+    }
+
+    private static func markerURL(environment: [String: String], home: URL) -> URL {
+        let config = environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            .map { URL(fileURLWithPath: $0) } ?? home.appendingPathComponent("Library/Application Support")
+        return config.appendingPathComponent("portato/daemon.socket")
     }
 
     public init(socket: String) { self.socket = socket }

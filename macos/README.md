@@ -7,6 +7,7 @@ configuration and one set of SSH tunnels. Quitting the menu leaves tunnels runni
 
 - Native forms to add, edit and delete tunnels.
 - Explicit Mac/SSH endpoints for local, remote and SOCKS5 forwarding.
+- Restart Daemon to reconnect all tunnels without quitting the menu.
 - Connect, Disconnect and Restart; browser links for connected local HTTP ports.
 - Shared YAML through Open Configuration; validation through Reload Configuration.
 - SSE plus a five-second refresh to synchronize clients.
