@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   build-deploy:
+    if: github.repository == 'portuber/portato'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

@@ -13,7 +13,6 @@ permissions:
 
 jobs:
   release:
-    if: github.repository == 'portuber/portato'
     name: goreleaser
     # Publish only from the upstream repository. The workflow also runs in a
     # fork that pushes a "v*" tag, where the default token would let
