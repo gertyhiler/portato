@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -454,6 +456,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
+	ch, unsub := s.engine.Subscribe()
+	defer unsub()
+
 	// Flush one frame immediately so a freshly attached client knows the
 	// stream is live and can do an initial List() + redraw without waiting.
 	writeEvent := func(frame string) bool {
@@ -466,9 +471,6 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !writeEvent("data: {}") {
 		return
 	}
-
-	ch, unsub := s.engine.Subscribe()
-	defer unsub()
 
 	heartbeat := time.NewTicker(eventHeartbeat)
 	defer heartbeat.Stop()
@@ -988,11 +990,36 @@ func ensureNotRunning(markerPath, socketPath string, activated bool) error {
 	return nil
 }
 
+const ipcProtocolVersion = 1
+
 func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
-	path, err := filepath.Abs(config.ExpandTilde(s.cfgPath))
+	path, err := absoluteConfigPath(s.cfgPath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "resolve config path: %v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"protocol": 1, "config_path": path})
+	writeJSON(w, http.StatusOK, struct {
+		Protocol   int    `json:"protocol"`
+		ConfigPath string `json:"config_path"`
+	}{Protocol: ipcProtocolVersion, ConfigPath: path})
+}
+
+// absoluteConfigPath reports the configured path as an absolute one. On unix
+// a relative path is appended to the working directory by hand, never with
+// filepath.Join or filepath.Abs: the kernel resolves ".." after a symlink
+// physically, so "link/../a.yaml" can name a different file than the cleaned
+// "a.yaml", and /info has to report the file the daemon loaded.
+func absoluteConfigPath(path string) (string, error) {
+	path = config.ExpandTilde(path)
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if runtime.GOOS == "windows" {
+		return filepath.Abs(path)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(dir, "/") + "/" + path, nil
 }

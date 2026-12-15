@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/portuber/portato/internal/config"
+	"github.com/portuber/portato/internal/doctor"
 	"github.com/portuber/portato/internal/update"
 )
 
@@ -195,14 +196,28 @@ func TestDoctorUpdateLine(t *testing.T) {
 				version = tc.version
 			}
 			t.Cleanup(func() { version = oldVer })
-			doctorExecutable = func() (string, error) { return tc.exe, nil }
-			if tc.exe == "" {
-				doctorExecutable = prevExe
+			exeFn := prevExe
+			if tc.exe != "" {
+				exeFn = func() (string, error) { return tc.exe, nil }
 			}
 
 			out := &strings.Builder{}
-			d := newDoctor(out)
-			checkUpdate(d, path)
+			// Deterministic seams: without them the full corpus would probe
+			// the host - a real socket resolution, a `ps` call, a PATH
+			// lookup - which adds lines (harmless for the substring asserts)
+			// and machine-dependent behaviour.
+			doctor.Run(doctor.Options{
+				ConfigPath:        path,
+				Version:           version,
+				Out:               out,
+				Executable:        exeFn,
+				ResolveSocket:     func() (string, error) { return "", nil },
+				DiscoveryPath:     func() (string, error) { return "", nil },
+				PidAlive:          func(int) bool { return false },
+				LogStatePaths:     func() []string { return []string{filepath.Join(t.TempDir(), "absent.log")} },
+				LookPath:          func(string) (string, error) { return "", os.ErrNotExist },
+				AutostartArtefact: func() string { return filepath.Join(t.TempDir(), "absent") },
+			})
 			s := out.String()
 			if !strings.Contains(s, tc.want) {
 				t.Errorf("doctor line = %q, want %q", s, tc.want)

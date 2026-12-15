@@ -86,12 +86,21 @@ Legend: `[ ]` pending · `[~]` in progress · `[x]` done
 
 **Phases 52–59 are registered from the September 2026 multi-model feature
 analysis.** Done `[x]`: 52 editor round-trip integrity (fixes a silent
-field-loss bug), 53 CLI CRUD (`add`/`set`/`rm`), 55 metadata-only refresh,
-56 port preflight, 60 ssh-config leniency + CLI failure visibility (from
-issue #4 follow-ups). Pending `[ ]`: 54 status/exit codes, then the engine
+field-loss bug), 53 CLI CRUD (`add`/`set`/`rm`), 54 status/exit codes,
+55 metadata-only refresh, 56 port preflight, 60 ssh-config leniency + CLI
+failure visibility (from issue #4 follow-ups), 61 MCP server, read-only
+tools, 62 MCP toggle tools + `--readonly`, 63 MCP create/update +
+`doctor`. In progress `[~]`: 64 MCP registry listing. Pending `[ ]`,
+in the recommended order: the engine
 batch — 57 foundation (unified reconnect driver + typed events) gating 58
 fast reconnect and 59 hooks/notifications. Per-tunnel stats is deferred
 pending real demand (see the note at the candidate list).
+
+**Phases 61-64 are the MCP server, `portato mcp`**, promoted from the
+candidate list (item 7) and split into four small stages: a stdio MCP
+server that is one more client of the daemon, next to the TUI, the VS Code
+extension and the CLI. Editor and CLI agents see and toggle the tunnels a
+user already configured. No daemon or IPC change.
 
 **Phases 0–51 are all `[x]`.** The last one to close was 51 (TUI header
 version segment): the running version next to `mode:`, with the phase-49
@@ -152,6 +161,8 @@ when taken up. All are additive, so they ship as MINORs; patch releases are
 fixes only. Of the original six, two are now promoted into the registered
 phases 52–59 (hooks → Phase 59, metadata-only refresh → Phase 55) and one
 is deferred (per-tunnel stats — see its note).
+A seventh candidate, the MCP server, was added later and is promoted to
+Phases 61-64.
 
 1. **Per-tunnel stats** — *deferred, no scheduled phase*: bytes in/out,
    connection count, reconnect count shown in the TUI and `list --json`;
@@ -185,6 +196,17 @@ is deferred (per-tunnel stats — see its note).
     fix). Tags are pure metadata; split a metadata-refresh path in
     `Engine.Reload` (`UpdateMetadata`: `t.cfg = cfg` + notify, no `Restart`)
     for tags-only changes so live-tag-edit doesn't blip a connected tunnel.
+ 7. **MCP server (`portato mcp`)** - *promoted to Phases 61-64*: a
+    stdio MCP server that is one more client of the daemon, next to the TUI,
+    the VS Code extension and the CLI. Editor and CLI agents see and toggle
+    the tunnels a user already configured; no daemon or IPC change. It ships
+    in four stages, one phase each: read-only tools (61), toggle tools +
+    `--readonly` (62), create/update + `doctor` (63), and a listing in the
+    official MCP registry (64). It takes no MCP SDK: the protocol layer is
+    hand-written (about +50 KB on the stripped release binary, measured), and
+    the official `modelcontextprotocol/go-sdk` is imported by tests only, as
+    the client that checks conformance. Never exposed: secrets, host-key
+    acceptance, the raw config.
 
 ## Phase summary
 
@@ -242,18 +264,23 @@ is deferred (per-tunnel stats — see its note).
 - **Phase 50** — self-update (done, `[x]`): `portato update apply [--yes|--force|--dry-run]` — download the GOOS/GOARCH archive, SHA256-verify against `checksums.txt`, atomic swap with a one-level `portato.old` rollback; package-managed installs (brew/scoop/deb/rpm/apk/go install) are detected and refused in place, printing the channel's own upgrade command (Windows Scoop/SCM included — the Phase-47 `current`-junction is never desynced); a live daemon is detected and prompted to restart. Windows direct installs swap via a staged `portato.new` completed at the next launch (pre-cobra, the Phase-47 precedent). **Shipped in v1.8.0**, with the same-day GO-2026-6303 x/crypto fix as v1.8.1; verified live twice — the brew channel defers to `brew upgrade` with the exact command, and a v1.8.1 direct install self-updated to v1.8.3 (the GO-2026-6354 round) in one apply. depends_on [49].
 - **Phase 52** — Editor round-trip integrity + missing fields (done, `[x]`): the editor keeps the source `config.Tuber` and overlays the form on save, so it can no longer silently drop fields it has no input for — today every save erases `socks5_user`/`socks5_password` (rewritten as `""`, dropping a `dynamic` tuber's proxy to NoAuth) and `password_auth: false` (the key disappears, reverting to on-by-default); both `e` and `Shift+C` trigger it, and the daemon persist path shares `ReplaceTuberNode`. The same phase exposes the currently-unreachable fields (`jump`, `socks5_*`, `password_auth`) in the editor; regression tests go through the real YAML persist path. **Shipped in v1.9.0**. depends_on [].
 - **Phase 53** — CLI tuber CRUD `add`/`set`/`rm` (done, `[x]`): cobra commands over the already-existing `client.AddTuber/UpdateTuber/DeleteTuber` IPC and the comment-preserving persist — tunnel management without the TUI (CI, Ansible, dotfiles). `set` is read-modify-persist, never a rebuild from flags. **Shipped in v1.9.0**. depends_on [].
-- **Phase 54** — `status`/`wait` + machine-readable exit codes (pending, `[ ]`): `portato status <name>` answers health in the exit code (0 connected / 1 error / 2 off / …), `wait --timeout` blocks for CI and systemd `ExecStartPost`, plus `doctor --json` and a machine-readable `update check` with distinct verdict codes; the exit-code table becomes documented CLI contract. depends_on [].
+- **Phase 54** — `status`/`wait` + machine-readable exit codes (done, `[x]`): `portato status <name>` answers health in the exit code (0 connected / 1 error / 2 off / …), `wait --timeout` blocks for CI and systemd `ExecStartPost`, plus `doctor --json` and a machine-readable `update check` with distinct verdict codes; the exit-code table becomes documented CLI contract. depends_on [].
 - **Phase 55** — Metadata-only refresh (done, `[x]`): promoted from the candidate list (item 6) — a tags-only edit routes through `UpdateMetadata` (cfg + notify, no restart) instead of a full `Reconfigure`, so live tag edits stop blipping connected tunnels; `Status().Tags` stays fresh. **Shipped in v1.9.0**. depends_on [].
 - **Phase 56** — Port preflight + `local: 0` auto port (done, `[x]`): the busy-local-port error is caught at enable time (not post-factum via the reconnect loop), `local: 0` binds an ephemeral free port and reports the actual value in `Status`, and the phase-39 duplicate auto-bump is lifted out of the TUI into a shared helper. **Shipped in v1.9.0**. depends_on [].
 - **Phase 57** — Engine foundation (pending, `[ ]`): no user-visible change — unify the duplicated `run()`/`runRemote()` reconnect loops into one driver (parity-tested), and give the change event a typed payload (name, old/new state, error) instead of today's bare `struct{}{}` that forces every consumer to re-`List()`. The prerequisite layer for 58–59. depends_on [].
 - **Phase 58** — Fast reconnect on wake / network change (pending, `[ ]`): wall-clock-jump detection in the keepalive ticker (sleep ⇒ immediate reconnect + backoff reset), backoff jitter (the first failed-dial pause is 2s, not 1s — `attempt++` precedes `nextBackoff`), configurable `keepalive_interval`/`connect_timeout`. depends_on [57].
 - **Phase 59** — State-change hooks + notifications (pending, `[ ]`): promoted from the candidate list (item 4) — per-tuber `on_connect:`/`on_error:` commands (env-var context, no shell, timeout, never fatal) and desktop notifications, fired on state transitions with an anti-flap cooldown, on 57's typed event. depends_on [57].
 - **Phase 60** — ssh-config leniency + CLI failure visibility (done, `[x]`): registered from issue #4 follow-ups after its hotfix (the agent/identity auth merge and the CRUD silent exits) — a `Match exec` block in `~/.ssh/config` stops failing `config.Load` for every command (skip-with-warn, OpenSSH-faithful), every `SilenceErrors` command is audited so no error path exits non-zero without printing, and the issue's auth-failure-visibility claim (TUI stuck on `connecting`, `portato logs` silent) is verified or fixed. depends_on [].
+- **Phase 61** - MCP server, read-only tools (done, `[x]`): promoted from the candidate list (item 7) - stage one of `portato mcp`, a stdio MCP server that is one more client of the daemon (a hand-written JSON-RPC layer, so no MCP SDK reaches the binary: about +50 KB on the stripped release binary, measured; the official `go-sdk` is a test-only client that checks conformance). `list_tubers` and `get_tuber_logs` (one tunnel, Info and above, at most 200 lines); the server starts without a daemon and every tool names the fix. No daemon or IPC change, so `ipcProtocolVersion` stays. depends_on [].
+- **Phase 62** - MCP server, toggle tools + `--readonly` (done, `[x]`): `enable_tuber`, `disable_tuber`, `restart_tuber` (one tunnel or a `tag` group); enable and restart wait for the resulting state through the Phase 54 wait poll; a pending host key is reported with its fingerprint and left to the TUI; `--readonly` leaves the mutating tools out of `tools/list`. depends_on [54, 61].
+- **Phase 63** - MCP server, `add_tuber` / `update_tuber` + `doctor` (done, `[x]`): create a tunnel from a description and change the given fields of one (read-modify-persist, secrets carried over and never returned; a bare-port `remote` bind is refused); the `doctor` tool returns the Phase 54 `doctor --json` findings; no `delete_tuber`, `portato rm` stays. depends_on [54, 61].
+- **Phase 64** - MCP server, registry listing (in progress, `[~]`): an `.mcpb` bundle on each GitHub Release plus `server.json` published to the official MCP registry on `v*` tags, so VS Code's MCP gallery and other aggregators can install the server; `portato mcp` warns when its version differs from the daemon's. depends_on [62, 63].
 
 ## Current work
 
-**Phases 0–56: all `[x]` except the registered 54; pending besides it:
-57–60 (`[ ]`).** The most recent batch:
+**Phases 0-56, 60-63: all `[x]`; in progress: 64; pending: 57-59
+(`[ ]`).** The
+most recent batch:
 
 - **Phase 55** — metadata-only refresh: a tags-only edit routes through the
   new `Tuber.UpdateMetadata` (swap cfg + defaults in place, notify, no

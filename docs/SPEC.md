@@ -55,11 +55,21 @@ portato attach         -> explicit TUI client to the daemon (error if the daemon
 
 portato list           -> CLI: a table of every tunnel's status (stdout)
                           `--json`: one JSON document (machine-readable, Phase 20)
+portato status <name>  -> CLI: print one tuber's state (+ error text); the verdict is the exit
+                          code (the Phase 54 table below - scripts, CI, systemd ExecStartPost)
+portato wait <name>    -> CLI: block until the tuber is connected or --timeout (default 30s,
+                          0 waits forever) elapses; reports the last-seen state under the same
+                          exit codes as status (Phase 54)
 portato enable <name>  -> CLI: enable a tunnel on the daemon
 portato disable <name> -> CLI: disable a tunnel on the daemon
 portato restart <name> -> CLI: restart a tunnel
 portato reload         -> CLI: force the running daemon to re-read config.yaml (Phase 28)
 portato stop           -> CLI: gracefully stop the running daemon — SIGTERM via the marker PID (Phase 27)
+portato mcp            -> stdio MCP server (JSON-RPC 2.0, hand-written protocol layer, no MCP SDK in the
+                           binary). Read-only tools (`list_tubers`, `get_tuber_logs`, `doctor`) plus the toggle
+                           tools (`enable_tuber`, `disable_tuber`, `restart_tuber`) and the CRUD tools
+                           (`add_tuber`, `update_tuber`) backed by the running daemon; `--readonly` drops every
+                           mutating tool; never starts the daemon (Phases 61-63; contract below)
 portato socket-path    -> CLI: print where the daemon IPC socket and token file live plus the binary
                            version (client discovery precedence: --socket/PORTATO_SOCKET -> marker ->
                            runtime path; computed without a running daemon). `--json`: one JSON document
@@ -92,8 +102,10 @@ portato completion <shell> -> emit a TAB-completion script (bash|zsh|fish|powers
                            enable/disable/restart/forward <name> and logs --tuber complete tuber
                            names from config.yaml (no daemon needed)
 portato update check    -> CLI: fetch the latest GitHub release and compare with the running
-                           binary (explicit, ignores consent and cache age; exit 0 on "available"
-                           and "up to date", non-zero only on error) (Phase 49)
+                           binary (explicit, ignores consent and cache age). Exit codes: 0 up
+                           to date, 10 update available, 11 not comparable, 1 on error;
+                           `--json` emits {"current","latest","verdict","url"} (Phase 49;
+                           exit codes and --json are Phase 54)
 portato update consent <on|off|ask>
                        -> set defaults.update_check: on = daily background checks, off = never,
                            ask = forget the answer, re-ask on the next interactive launch (Phase 49)
@@ -112,6 +124,169 @@ For `portato` (smart): the daemon's presence is detected by reading the discover
 > is appended only when the terminal is emoji-capable (the §11 logo gate:
 > `GOOS=darwin` default, `PORTATO_LOGO_EMOJI=on|off` override, off under
 > `PORTATO_LOGO=off`). Subcommand `--help` output is unchanged.
+
+### CLI exit codes (Phase 54)
+
+`portato status <name>` and `portato wait <name> [--timeout 30s]` answer
+tunnel health in the exit code. The table is CLI stability surface: it is
+contract, additive, and changes only additively (a MINOR at most).
+
+| code | meaning |
+|------|---------|
+| 0 | connected |
+| 1 | error |
+| 2 | off |
+| 3 | connecting or reconnecting |
+| 4 | unknown tuber |
+| 5 | daemon unreachable |
+
+`wait` polls the daemon over IPC (200ms growing to a 1s cap, never a busy
+loop) until the tuber is connected, the timeout elapses or the process is
+interrupted; a timeout reports the last-seen state under the same table,
+so "still connecting" and "error" stay distinguishable in a script.
+`--timeout 0` waits forever. An interrupt before the daemon has answered
+once exits 1 (no state seen yet); after that, the last-seen state's code.
+The poll lives in `internal/health` (over a List-only interface) so the
+Phase 62 MCP tools reuse it.
+
+`portato update check` uses a separate class: 0 up to date, 10 update
+available, 11 not comparable (a dev build, or a latest tag that is not a
+strict vX.Y.Z), 1 on error; with `--json` it emits
+`{"current","latest","verdict","url"}`. Every other command keeps the
+cobra default: 0 success, 1 error.
+
+`portato doctor --json` emits the same findings as the text lines as one
+document - `{"version","commit","built","findings":
+[{"check","status","detail"}],"failed":N}` with status `ok|info|fail` -
+collected by the corpus in `internal/doctor` (from where the Phase 63 MCP
+doctor tool reads them; `internal/cmd` imports `internal/mcp`, so the
+findings cannot live there). The exit code is unchanged: non-zero on any
+failed check.
+
+### MCP server contract (`portato mcp`, Phases 61-63)
+
+`portato mcp` is one more client of the daemon, next to the TUI, the VS Code
+extension and the CLI. It speaks MCP over stdio (newline-delimited JSON-RPC
+2.0) and talks to the daemon through the same calls as the CLI: `GET /tubers`,
+`GET /logs`, the toggle calls `POST /tubers/{name}/enable|disable|restart`,
+and the CRUD calls `GET /config`, `POST /tubers`, `PUT /tubers/{name}`. It
+adds no IPC endpoint. The doctor tool is the exception: it runs the local
+diagnostics corpus (`internal/doctor`) in the server's own process instead
+of dialing the daemon, so a broken daemon is a finding, not a tool error.
+
+| Tool | Arguments | Daemon calls | Returns |
+|------|-----------|--------------|---------|
+| `list_tubers` | none | `GET /tubers` | `{"tubers": [...]}`: name, type, state, local and remote address, error, tags, and a pending unknown host key as host + fingerprint |
+| `get_tuber_logs` | `name` (required), `lines` | `GET /tubers`, `GET /logs` | `{"lines": [...]}`: the most recent log entries at Info or above for that tuber |
+| `doctor` | none | none (local corpus) | `{"findings": [...], "failed": N}`: the same findings as `doctor --json` |
+| `enable_tuber` | `name` or `tag` (exactly one), `wait_seconds` | `GET /tubers`, `POST /tubers/{name}/enable` | `{"tubers": [...]}`: one entry per tuber with the settled state |
+| `disable_tuber` | `name` or `tag` (exactly one) | `GET /tubers`, `POST /tubers/{name}/disable` | `{"tubers": [...]}`: the off state per tuber |
+| `restart_tuber` | `name` or `tag` (exactly one), `wait_seconds` | `GET /tubers`, `POST /tubers/{name}/restart` | `{"tubers": [...]}`: one entry per tuber with the settled state |
+| `add_tuber` | `name`, `ssh`, `local` (required); `type`, `remote` (required unless dynamic), `identity`, `jump`, `tags`, `enabled`, `password_auth`, `socks5_user` | `GET /tubers`, `POST /tubers` | `{"tuber": {...}}`: the sanitized view of the created tuber and its state |
+| `update_tuber` | `name` (required) plus any of `ssh`, `local`, `remote`, `identity`, `jump`, `tags`, `enabled`, `password_auth`, `socks5_user` | `GET /config`, `PUT /tubers/{name}` | `{"tuber": {...}}`: the sanitized view of the merged tuber and its state |
+
+- `lines` defaults to 50 and is capped at 200. Entries below Info are dropped:
+  the ring's Debug lines name the destination of every forwarded connection.
+- `name` has to be a tuber that `list_tubers` lists. The tool checks it against
+  `GET /tubers` first, so a misspelled name is a tool error that names the
+  argument, not an empty list; a tuber that exists but has logged nothing at
+  Info or above does return `{"lines": []}`.
+- The toggle tools follow the CLI enable/disable/restart contract: exactly one
+  of `name` or `tag` (both, or neither, is a tool error naming the arguments),
+  a `tag` acts on every tuber that carries it (case-insensitive exact, like
+  `--tag`) and returns one result per tuber, and a tag that matches nothing is
+  a tool error. `enable_tuber` and `restart_tuber` wait through the Phase 54
+  poll (the same one `portato wait` uses, ending additionally on a pending
+  host key) until the tuber is connected, a host-key decision is pending, or
+  `wait_seconds` pass (default 15, capped at 60); the result carries the state
+  and the error text. `disable_tuber` returns the off state without waiting.
+  Persistence is the daemon's own: enable and disable save `enabled` to
+  `config.yaml`, restart does not write it.
+- An unknown host key is reported as host and fingerprint with the instruction
+  to accept it in the TUI; no tool accepts a key, so `known_hosts` never
+  changes through MCP.
+- `add_tuber` and `update_tuber` mirror `portato add` / `portato set` on
+  purpose: one set of names and validation rules, so a user reading the
+  README recognizes both. `add_tuber` creates the tuber disabled unless
+  `enabled` is true (the daemon's reload then starts an enabled one) and
+  persists through the comment-preserving patch; the daemon re-validates the
+  prospective config, and its rejection is the tool error text.
+  `update_tuber` is read-modify-persist: read the tuber via `GET /config`,
+  overlay the shared `config.TuberPatch` (the same merge `portato set` builds
+  from its flags) with the fields the call passed, send the merged tuber via
+  `PUT /tubers/{name}`. Untouched fields survive by construction, and an
+  optional field clears with an empty string exactly like `portato set
+  --jump ""` (password_auth clears with `inherit`, tags with `[]`); an
+  explicit JSON null is an error in every argument - present means a value,
+  absent means untouched. The result
+  is a sanitized view (name, type, ssh, local, remote, identity, jump, tags,
+  enabled, password_auth, socks5_user, state, error). There is no `type`
+  argument and no rename: `portato set` has neither.
+- **Concurrency:** each `tools/call` is answered in its own goroutine, so a
+  client may run tools in parallel. Inside one server the mutating tools are
+  serialized by one lock - the add known-check plus POST, update's
+  read-merge-write, each toggle POST - so parallel calls cannot lose each
+  other's fields. Against other processes (the CLI, the TUI, another
+  `portato mcp`) update's window is the same one `portato set` and the TUI
+  editor have: last writer wins, and the daemon serializes each individual
+  write.
+- **No tool takes or returns a secret.** There is no `socks5_password`, SSH
+  password or passphrase argument; the input schemas carry
+  `additionalProperties: false`, so passing one is an unknown-argument error.
+  No result has a field a secret could land in. A `dynamic` tunnel inherits
+  `defaults.socks5_*`; if it needs its own pair, the user sets it outside the
+  MCP session. The tuber's existing `socks5_password` passes through an
+  update in memory and over the same authenticated 0600 socket the TUI
+  editor uses - it never reaches the MCP surface.
+- **Bind guard:** for `type: remote` a bare port in `remote` binds all
+  interfaces on the SSH server (it means `*:port`), so both tools refuse it
+  and name the fix: an explicit `127.0.0.1:port` for loopback,
+  `0.0.0.0:port` for every interface. `update_tuber` guards only the value
+  the call provides; a pre-existing bare-port bind the call does not touch
+  carries over, because it was not chosen here.
+- `doctor` returns the findings corpus `doctor --json` prints, minus the
+  CLI's binary-identity envelope: `{"findings":[{"check","status","detail"}],
+  "failed":N}` with status `ok|info|fail`. It is read-only (it stays listed
+  under `--readonly`) and takes no arguments: there is no probe, because
+  `--probe` opens an SSH connection to every configured host and no tool
+  does that. A failed check does not fail the call - read the findings.
+- There is no `delete_tuber`. Deleting is irreversible, so it stays with
+  `portato rm <name> --yes`.
+- Every tunnel tool needs a running daemon. Without one the server still
+  starts and every call returns a tool error that carries the daemon-down
+  hint. The server never starts or stops the daemon. `doctor` is the
+  exception: it runs locally and answers without a daemon (a down daemon is
+  one of its findings).
+- **Version warning (Phase 64):** a registry-installed bundle carries its own
+  copy of the `portato` binary, which can be older or newer than the daemon.
+  On every `tools/call` the server reads the daemon's version from
+  `GET /healthz` and, when it differs from its own, prepends one extra text
+  content block to the result (the payload and `structuredContent` stay
+  unchanged). Dev and unstamped builds are not comparable (the §16 rule) and
+  an unreachable daemon adds no warning - the tool error already says that.
+- Annotations are explicit: `readOnlyHint: true` on the read-only tools,
+  `idempotentHint` on enable and disable, `destructiveHint: false` on all.
+- `--readonly` leaves the mutating tools out of `tools/list` and a call to one
+  is rejected as an unknown tool (-32602). It is the only guarantee portato
+  itself makes; annotations are hints each client decides whether to act on.
+- An invalid argument is a tool error (`isError: true`) whose text names the
+  argument, so a model can correct itself; an unknown tool is a protocol error
+  (-32602).
+- The server speaks protocol revision 2025-06-18 and echoes 2024-11-05 and
+  2025-03-26; anything newer gets 2025-06-18. `outputSchema` and
+  `structuredContent` are sent only on 2025-06-18.
+- A request cancelled with `notifications/cancelled` gets no response. A
+  cancellation for an unknown or an already answered request is ignored, as
+  the 2025-06-18 specification allows.
+- The session ends on EOF on stdin, on SIGTERM or on SIGINT, and the process
+  exits 0. A signal cancels the in-flight requests instead of answering them.
+
+**Never exposed over MCP:** secrets (identity passphrases, passwords, socks5
+credentials - no tool takes or returns one), `accept-host` and any host-key
+handling, the raw config (`GET /config` is `update_tuber`'s internal read; it
+is never returned), ad-hoc `forward`, the daemon and autostart lifecycle (`stop`,
+`reload`, `install`, `uninstall`, `update apply`), and removing a tunnel,
+which stays with `portato rm`.
 
 ## 4. Project layout
 
@@ -136,6 +311,10 @@ portato/
 │   │   └── server.go
 │   ├── client/                # HTTP client with a unix-socket dialer
 │   │   └── client.go
+│   ├── mcp/                   # stdio MCP server: hand-written JSON-RPC layer + tool registry (Phases 61-63)
+│   │   ├── server.go
+│   │   ├── tools.go
+│   │   └── crud_tools.go      # add_tuber / update_tuber / doctor + the sanitized views
 │   ├── tui/                   # bubbletea: model/update/view/styles
 │   │   ├── model.go
 │   │   ├── list.go            # main screen — the tunnel list
@@ -282,6 +461,30 @@ Implementations:
 | `GET`    | `/logs?name=`                     | recent in-memory log entries for a tunnel (Phase 11 TUI logs screen) |
 | `POST`   | `/tubers/{name}/accept-host`     | append the tunnel's pending unknown-host key + restart (Phase 11 TOFU) |
 | `GET`    | `/healthz`                        | liveness probe (smart-launcher); body `{"ok":true,"version":"<build version>"}` (`"dev"` on local builds) |
+| `GET`    | `/info`                           | daemon IPC version and active configuration path |
+
+`GET /info` uses the standard IPC bearer-token authentication. A missing or
+incorrect token returns `401` when authentication is enabled. A successful
+request returns `200` with this JSON body:
+
+```json
+{"protocol":1,"config_path":"/absolute/path/to/config.yaml"}
+```
+
+- `protocol` is the integer version of the entire daemon IPC contract, separate
+  from the build version in `/healthz`. Increment it for incompatible changes
+  to existing IPC behavior, such as removing an endpoint or changing the type
+  of a response field. Backward-compatible additions do not require a bump.
+- `config_path` is the absolute path of the configuration selected by the
+  running daemon, including a custom `--config` path. Path components may be
+  preserved when collapsing them would change which file the path names.
+  The response contains metadata only and does not read or return the file's
+  contents.
+
+Clients that require this metadata must treat `404` as an unsupported IPC
+contract. A `404` does not indicate that the daemon is down and must not
+trigger starting a second daemon. Clients should also reject protocol
+versions they do not support.
 
 `GET /events` (Phase 9) is a `text/event-stream`: the daemon subscribes a
 client to the Engine's event broker and writes a signal-only `data: {}` frame
@@ -757,9 +960,13 @@ applies anything on its own.
   only when the running version is a comparable release and the cache is
   strictly newer).
 - **`portato update check`** is the explicit, consent-independent check:
-  prints current/latest/verdict + release URL; exit 0 on "available" and
-  "up to date", non-zero only on error. A successful check feeds the
-  cache; a dev build reports "not comparable" without poisoning it.
+  prints current/latest/verdict + release URL, or one `--json` document
+  (`{"current","latest","verdict","url"}`). Exit codes (Phase 54, a
+  separate class from the tunnel table in §3): 0 up to date, 10 update
+  available, 11 not comparable, 1 on error - and on error (1) no document
+  is emitted: the message goes to stderr, stdout stays empty. A comparable
+  check feeds the cache; a dev build reports "not comparable" without
+  poisoning it.
 - **`portato update apply`** (Phase 50) downloads the platform archive,
   verifies the SHA-256 against `checksums.txt` (both fetched into a temp
   dir; a mismatch — or an unlisted file — aborts with the installed
@@ -792,7 +999,47 @@ applies anything on its own.
   api.github.com is the entire footprint; `HTTPS_PROXY`/`NO_PROXY` are
   honoured by the default transport.
 
-## 17. Open questions (to resolve as we go)
+## 17. Release pipeline and the MCP registry (Phase 64)
+
+The release flow itself is unchanged - `make release-*` (see
+`docs/VERSIONING.md`) hands a `v*` tag to the goreleaser workflow, which
+publishes the GitHub Release, the Homebrew cask, the Scoop manifest and the
+deb/rpm packages. Phase 64 adds one publishing step after it: the MCP
+registry card, so editors with a gallery install the server instead of a
+pasted snippet.
+
+- **Bundles:** a goreleaser build post-hook (`scripts/mcpb-pack.sh`) packs
+  each of the six targets into an `.mcpb` bundle (a zip of `manifest.json`
+  and the `portato` binary, `command ${__dirname}/portato mcp`) under
+  `dist/mcp/`; the bundles ride the Release as extra files with their SHA-256
+  in `checksums.txt`. The bundle ships the **full** binary (measured:
+  14.3 MB stripped, 5.3-6.0 MB zipped, vs 4.2 MB for an mcp-only build): one
+  artifact per release keeps the bundle binary and the daemon on the same
+  version lineage, which the version warning above compares.
+- **The card:** `server.json` at the repo root (`io.github.portuber/portato`,
+  description <= 100 characters, one `mcpb` package entry per bundle with
+  `transport: stdio`). Its `version` and `fileSha256` values are placeholders;
+  on a tag, `scripts/registry-server.sh` renders the real document into
+  `dist/server.json` from the tag's version, the bundle download URLs and
+  their hashes. The registry stores metadata only - the bundles stay on the
+  GitHub Release.
+- **CI:** an `mcp-registry` job validates the checked-in skeleton with
+  `mcp-publisher validate` (a live call to the registry schema) plus a render
+  smoke test, so the skeleton cannot drift.
+- **Publish credential: GitHub OIDC.** The `publish-mcp` job in the release
+  workflow runs `mcp-publisher login github-oidc` (`id-token: write`) and
+  `mcp-publisher publish` - no registry token is stored in the repository.
+  The alternative the DoD allows (an Environment secret with a required
+  reviewer) is not used. The job is gated behind the `MCP_REGISTRY_PUBLISH`
+  repository variable: the maintainer switches it on once the repo topics
+  (`mcp`, `mcp-server`) are set and the `io.github.portuber` namespace right
+  is confirmed. The publisher binary itself comes from a pinned, cosign-
+  verified download (`.github/actions/install-mcp-publisher`).
+- The registry is a preview (API freeze v0.1): a breaking change or a data
+  reset can force a republish. Zed does not read the registry yet; its users
+  keep the Phase 61 snippet.
+
+## 18. Open questions (to resolve as we go)
 
 - IPC authorization: only filesystem permissions (0600) or a token? -> **resolved (Phase 18)**: a 32-byte bearer token in `<socketDir>/portato.token`, layered on the `0600` socket; `--ipc-token off` disables it. See §6.
 - Where to store a passphrase for an identity when the agent is unavailable? -> **resolved (Phase 19)**: an in-memory cache (per process, so reconnects don't re-prompt) plus the OS keyring (macOS Keychain / Linux Secret Service / Windows Credential Manager via `zalando/go-keyring`) for cross-restart persistence. Opt-in keyring persistence via `defaults.identity_passphrase_store` (off by default); explicit `portato add-identity`/`forget-identity` always write/clear the keyring. Nothing is ever written to disk in plaintext. See §9.
@@ -806,8 +1053,9 @@ The fork adds `macos/`, a Swift/AppKit client for the existing daemon IPC.
 The daemon retains exclusive ownership of tunnels; closing the GUI leaves it
 running. The client uses authenticated HTTP over the Unix socket and SSE state
 notifications, re-reading credentials for new requests and reconnecting after
-stream loss. The fork adds authenticated `GET /info` with protocol version 1
-and the actual daemon config path. Native editing uses existing config CRUD routes. A regression found during the live SSH probe is
+stream loss. It uses upstream's authenticated `GET /info` (§6) to check IPC
+protocol version 1 and discover the active configuration path. Native editing
+uses existing config CRUD routes. A regression found during the live SSH probe is
 fixed in the existing authentication layer: agent and identity-file signers
 are offered in one public-key method, allowing identity fallback after an
 unrelated agent key is rejected.

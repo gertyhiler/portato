@@ -61,6 +61,7 @@ The single binary works in several modes:
 | `portato set <name>`        | Update only the given fields of a tunnel (everything else carries over untouched) |
 | `portato rm <name>`         | Remove a tunnel (asks unless `--yes`) |
 | `portato stop`               | Stop the running daemon (graceful, via SIGTERM)                     |
+| `portato mcp`                | Run a stdio MCP server for AI agents: read-only tools (list, logs, doctor) plus enable/disable/restart and add/update (`--readonly` drops every mutating tool) |
 | `portato install`            | Install system autostart (launchd / systemd --user / SCM on Windows)|
 | `portato uninstall`          | Remove system autostart                                             |
 | `portato add-identity <path>`| Cache a passphrase for a passphrase-protected SSH key (OS keyring)  |
@@ -152,6 +153,149 @@ a level filter, a status-bar quick pick, SSH config import, doctor, and
 a Get Started walkthrough. Requires VS Code 1.90+, macOS or Linux, and
 the portato daemon 1.11.0+ (the extension checks the version and warns).
 Also available on [Open VSX](https://open-vsx.org/extension/portuber/portato-vscode).
+
+### AI agents
+
+A coding agent that can run shell commands (Claude Code, opencode, Cursor,
+the Zed agent panel and similar) can manage tunnels through the CLI. Add this
+to the project's `AGENTS.md` or agent rules:
+
+```text
+SSH tunnels are managed by `portato` (a daemon plus a TUI). Use its CLI
+instead of running `ssh -L` by hand, so every tunnel stays listed and
+reconnects on its own.
+- `portato list --json`: state of every tunnel (name, type, state,
+  addresses, error, tags)
+- `portato enable` / `disable` / `restart <name>`: enable, disable or restart
+  one tunnel; `--tag <tag>` acts on a whole group
+- `portato logs --tuber <name> --lines 50`: the recent log lines of one tunnel
+- `portato doctor`: config, keys, ssh-agent and daemon checks
+Enable and disable are saved to config.yaml, so the tunnel also comes up
+after a restart. If a command says the daemon is not running, tell the user
+to start it with `portato daemon` or `portato install`; do not start it
+yourself.
+```
+
+The CLI commands need a running daemon (`portato daemon`, or `portato
+install` for autostart); `portato logs` reads the log file and works without
+one. Creating and changing tunnels is the user's or the agent's call (`portato
+add` / `set`, or the MCP tools below); removing one stays with `portato rm`,
+and so does every secret: `--socks5-pass` takes a password on the command
+line, and `rm` removes a tunnel for good.
+
+#### MCP server (`portato mcp`)
+
+`portato mcp` runs a stdio Model Context Protocol server backed by the running
+daemon: the read-only tools (`list_tubers`, `get_tuber_logs`, `doctor`), the
+toggle tools `enable_tuber`, `disable_tuber` and `restart_tuber` (one tuber or
+a `tag`; enable and restart wait for the resulting state, a pending host key
+is reported with its fingerprint), and the change tools `add_tuber` and
+`update_tuber` (they mirror `portato add` / `set`: only the fields the agent
+passes change, everything else carries over). It never starts the daemon and
+never exposes secrets, host-key acceptance, raw config, or tunnel deletion.
+
+The no-secrets rule is absolute: no tool takes or returns a `socks5_password`,
+SSH password or passphrase (a dynamic tunnel inherits `defaults.socks5_*`; set
+its own pair in `config.yaml` or the TUI). For a `remote` tunnel both change
+tools refuse a bare-port `remote` (that binds all interfaces on the server)
+and ask for an explicit `127.0.0.1:port` or `0.0.0.0:port`. The `doctor` tool
+returns the same findings as `portato doctor --json` and needs no daemon.
+
+`portato mcp --readonly` serves only the read-only tools: the mutating tools
+are absent from `tools/list` and a call to one is rejected. Which to pick:
+
+- **Full server (recommended for your own machine).** The toggle and change
+  tools are the point: an agent can bring a dropped tunnel back up, disable
+  one for the night, or add the tunnel you just asked for in chat - without
+  you. Enable and disable persist to `config.yaml`; restart does not write
+  it.
+- **`--readonly`** when the client is shared or less trusted: the agent can
+  inspect status, logs and the setup diagnosis, and everything it can do
+  changes nothing.
+
+The snippets below assume `portato` is on the `PATH` of the client. A desktop
+editor usually does not see the shell's `PATH`, so give the absolute path
+there (`which portato`). For a read-only server, add `--readonly` to the args
+(`"args": ["mcp", "--readonly"]`).
+
+**Claude Code** (`.mcp.json` or `claude mcp add portato -- portato mcp`):
+
+```json
+{
+  "mcpServers": {
+    "portato": {
+      "command": "portato",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Cursor** (`.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "portato": {
+      "command": "portato",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**VS Code** (`.mcp.json` in the workspace root, or `~/.copilot/mcp-config.json`):
+
+```json
+{
+  "mcpServers": {
+    "portato": {
+      "type": "stdio",
+      "command": "portato",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**Install from the gallery (VS Code)**: instead of the snippet, search
+"portato" among VS Code's MCP servers and install it - the card
+`io.github.portuber/portato` in the official MCP registry. The install
+downloads the `.mcpb` bundle for your platform, which ships its own copy of
+the `portato` binary and runs `portato mcp` with it. That copy can be older
+or newer than the installed daemon; while the two differ, every tool result
+carries a one-line warning, so update whichever is behind. The bundle does
+not install the daemon or the TUI - `portato` from a release or package
+manager stays the main entrypoint.
+
+**Zed** (`settings.json`, `zed: open settings file`):
+
+```json
+{
+  "context_servers": {
+    "portato": {
+      "command": "portato",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+**opencode** (`opencode.jsonc`; `protocol: "legacy"` skips the probe for a newer protocol revision):
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "portato": {
+        "type": "local",
+        "command": ["portato", "mcp"],
+        "protocol": "legacy"
+      }
+    }
+  }
+}
+```
 
 ## Shell completion
 

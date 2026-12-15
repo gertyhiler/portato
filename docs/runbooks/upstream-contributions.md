@@ -61,11 +61,10 @@ Replacing its bundled binary independently can remove client capabilities and
 invalidate its signature. Never publish a versioned fork build while it still
 uses upstream's release channel and distribution destinations.
 
-## Upstream proposal
+## Upstream IPC adoption
 
-Propose the authenticated `/info` capability first so an external native client
-can use the official runtime. Offer upstream adoption of the macOS client as an
-alternative. Do not bundle contributor tooling or agent practices into that
-proposal. The existing SSH fix PR is independent. Today the app still bundles
-this checkout's matching Go core; Swift-only installation with an external
-upstream runtime is future integration work after capability adoption.
+The authenticated `GET /info` route landed in
+[upstream PR #5](https://github.com/portuber/portato/pull/5). The fork uses the
+upstream implementation. The macOS app still bundles the matching Go core
+built from this checkout. Installing a Swift-only client with an independently
+managed Go runtime is separate integration work.
